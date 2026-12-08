@@ -1,7 +1,9 @@
-# `src/lib/` — extension points for the next milestones
+# `src/lib/` — server-side modules
 
-Milestone 1 is the application shell only. This directory is where the
-server-side work lands. **Nothing in here may call the CoinGecko API from
+All four milestones are now live in this directory: the application shell,
+the CoinGecko data layer, the intelligence engine with its deterministic
+memo writer, and the proof layer (SHA-256 fingerprinting and verification).
+This directory is where the server-side work lands. **Nothing in here may call the CoinGecko API from
 browser code** — all external data access goes through Next.js API routes
 under `src/app/api/`, which run server-side.
 

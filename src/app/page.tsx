@@ -125,9 +125,11 @@ export default function Home() {
             ))}
           </ul>
           <p className="mt-5 text-sm leading-relaxed text-mist-500">
-            Status: the investigation workspace below is the shell for these
-            panels. Live data, the analysis engine and the proof layer arrive
-            in the next milestones — no numbers on this page are live data.
+            Live now: the investigation workspace below runs on real CoinGecko
+            market data. Its intelligence engine checks five signal families
+            and writes a deterministic memo with every figure sourced, and
+            the proof layer fingerprints each memo with SHA-256 so it can be
+            verified.
           </p>
         </SectionCard>
       </section>
