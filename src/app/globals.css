@@ -1,0 +1,108 @@
+@import "tailwindcss";
+
+/*
+ * TRACEPOINT design tokens — Tailwind v4 CSS-first theme.
+ * Foundation: deep charcoal / navy. One accent: electric teal.
+ * Semantic colours: success / warning / danger. Mono for hashes & addresses.
+ */
+@theme {
+  /* Surfaces — charcoal / navy scale */
+  --color-ink-950: #07090d; /* page background */
+  --color-ink-900: #0b0f16; /* raised surface */
+  --color-ink-850: #0e131d; /* card surface */
+  --color-ink-800: #121826; /* hover surface */
+  --color-ink-700: #1b2334; /* borders, strong */
+  --color-ink-600: #26314a; /* borders, emphasis */
+  --color-ink-500: #35415e; /* dividers on dark */
+
+  /* Text — neutral mist scale */
+  --color-mist-50: #f2f5f9;
+  --color-mist-100: #e7ecf3;
+  --color-mist-300: #aab4c4;
+  --color-mist-500: #6b7688;
+  --color-mist-600: #4c5568;
+
+  /* Accent — electric teal (the only accent) */
+  --color-accent-300: #5eead4;
+  --color-accent-400: #2dd4bf;
+  --color-accent-500: #14b8a6;
+  --color-accent-600: #0d9488;
+  --color-accent-950: #042f2e;
+
+  /* Semantic */
+  --color-signal-ok: #34d399;
+  --color-signal-warn: #fbbf24;
+  --color-signal-bad: #f87171;
+  --color-signal-info: #7dd3fc;
+
+  /* Type */
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Shape */
+  --radius-card: 0.875rem;
+  --radius-control: 0.625rem;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background: var(--color-ink-950);
+  color: var(--color-mist-100);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--color-accent-500);
+  color: var(--color-ink-950);
+}
+
+/* Visible keyboard focus everywhere */
+:focus-visible {
+  outline: 2px solid var(--color-accent-400);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Subtle forensic grid texture for the hero — pure CSS, no images */
+.hero-grid {
+  background-image:
+    linear-gradient(to right, rgb(45 212 191 / 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(45 212 191 / 0.05) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse 90% 70% at 50% 0%, black 30%, transparent 75%);
+}
+
+/* Skeleton shimmer for pending data panels */
+@keyframes tp-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--color-ink-800) 25%,
+    var(--color-ink-700) 50%,
+    var(--color-ink-800) 75%
+  );
+  background-size: 200% 100%;
+  animation: tp-shimmer 1.6s linear infinite;
+}
+
+/* Thin scrollbars that match the theme */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-ink-600) transparent;
+}
