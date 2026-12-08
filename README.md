@@ -9,35 +9,65 @@ verify — instead of vibes from a timeline.
 Built for the **Long Tail Hackathon** (Superteam Earn × CoinGecko) —
 **AI Agents track**. Submissions close **15 Dec 2026, 23:59 UTC**.
 
-## Current status — Milestone 1: application shell ✅
+## Current status — all 4 milestones done ✅
 
-This repo currently contains the **polished, responsive, dark forensic
-application shell only**:
+**Live:** https://tracepoint-preshly90s-projects.vercel.app
 
-- Landing page with hero, token search, “Search → Investigate → Verify”,
-  and an honest-uncertainty trust section.
-- Investigation workspace (`/investigate`) with a token identity block and
-  tabbed sections for Overview, Charts, Evidence, Intelligence and Proof.
-- History page shell (`/history`) for past memos.
-- Responsive top nav with active state and mobile menu, footer with
-  CoinGecko attribution, accessibility basics (semantic headings, visible
-  focus rings, 44px+ touch targets).
-- A health endpoint (`/api/health`) that reports honest
-  `not-implemented` states.
+All four milestones are integrated and deployed:
 
-**No data is live yet.** Every panel that will hold market data shows an
-honest empty state — the shell never renders fabricated prices, holders or
-findings.
+- **Milestone 1 — Application shell:** landing page with hero, token
+  search, “Search → Investigate → Verify”, and an honest-uncertainty
+  trust section; investigation workspace (`/investigate`) with a token
+  identity block and tabbed sections for Overview, Charts, Evidence,
+  Intelligence and Proof; history page (`/history`) for past memos;
+  responsive top nav with active state and mobile menu, footer with
+  CoinGecko attribution, accessibility basics (semantic headings,
+  visible focus rings, 44px+ touch targets).
+- **Milestone 2 — Data layer (live):** CoinGecko Pro API accessed
+  server-side only, ticker → mint resolution with base58 validation,
+  and API routes for token overview, market chart, evidence capture,
+  health and verification (`/api/token`, `/api/chart`,
+  `/api/evidence`, `/api/health`, `/api/verify`). Live data verified
+  on the deployed site (USDC ~$1.00, SOL ~$59.91); an invalid address
+  returns an honest 404. Nothing is ever fabricated — a source that
+  fails shows an empty state and the reason.
+- **Milestone 3 — Intelligence engine + memo writer:** five
+  deterministic signal detectors (liquidity deterioration, volume
+  anomalies, price–liquidity divergence, exit impact, holder
+  concentration & authority risks) whose findings — grouped high /
+  watch / info, each citing its source data and a confidence level —
+  feed a plain-language memo with a qualified verdict, red flags and
+  cited evidence. Memos are stored locally and listed in History.
+- **Milestone 4 — Proof layer:** memo fingerprinting (canonical JSON
+  → SHA-256, 64-char hex fingerprint) and a devnet-only anchor via the
+  Solana Memo program, plus `/api/verify` to check a fingerprint
+  against the on-chain memo. Anchoring proves a fingerprint was
+  recorded on-chain at a particular time; it does not prove every
+  analytical conclusion in the memo is true.
+
+**Tests: 106/106 pass; TypeScript, lint and production build green.**
+
+## Known limitations
+
+- **Top-holders data is currently unavailable on the live site:** the
+  public Solana RPC returns 403 from Vercel, so the top-holders
+  sub-field shows as unavailable. The app discloses this itself, and
+  the holder-authority detector reports the gap instead of running on
+  missing data.
+- **The live devnet anchor is not yet demonstrated:** the fingerprint
+  + verification flow is delivered and working; the remaining step is
+  a live on-chain anchor transaction, blocked on Solana faucet funding
+  for devnet SOL.
 
 ## Roadmap
 
 | Milestone | Scope | Status |
 | --- | --- | --- |
-| 1 | Application shell (this repo state) | ✅ Done |
-| 2 | Data layer — CoinGecko Pro API (server-side routes), token resolution, evidence capture | Next |
-| 3 | Analysis engine — liquidity / concentration / trading-pattern signals + memo writer | Planned |
-| 4 | Proof layer — memo fingerprinting and verification record | Planned |
-| 5 | Demo video (≤ 3 min) + Superteam Earn submission | Planned |
+| 1 | Application shell | ✅ Done |
+| 2 | Data layer — CoinGecko Pro API (server-side routes), token resolution, evidence capture | ✅ Done |
+| 3 | Analysis engine — liquidity / concentration / trading-pattern signals + memo writer | ✅ Done |
+| 4 | Proof layer — memo fingerprinting and verification record | ✅ Done |
+| 5 | Demo video (≤ 3 min) + Superteam Earn submission | In progress — demo video recording; not yet submitted |
 
 Extension points for the data / analysis / proof workstreams are documented
 in [`src/lib/README.md`](src/lib/README.md).
