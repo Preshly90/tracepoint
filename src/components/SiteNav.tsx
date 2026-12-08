@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
+import { WalletButton } from "@/components/WalletButton";
 
 const NAV_ITEMS = [
   { href: "/", label: "Home" },
@@ -76,6 +77,9 @@ export function SiteNav() {
           >
             New investigation
           </Link>
+          <span className="ml-2">
+            <WalletButton />
+          </span>
         </nav>
 
         {/* Mobile menu toggle */}
@@ -137,6 +141,9 @@ export function SiteNav() {
               >
                 New investigation
               </Link>
+            </li>
+            <li className="mt-2 flex justify-center">
+              <WalletButton />
             </li>
           </ul>
         </nav>

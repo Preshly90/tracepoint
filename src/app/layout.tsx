@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
+import "@solana/wallet-adapter-react-ui/styles.css";
 import { SiteNav } from "@/components/SiteNav";
 import { SiteFooter } from "@/components/SiteFooter";
+import { WalletProvider } from "@/components/WalletProvider";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -34,9 +36,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="flex min-h-full flex-col bg-ink-950 text-mist-100">
-        <SiteNav />
-        <main className="flex flex-1 flex-col">{children}</main>
-        <SiteFooter />
+        <WalletProvider>
+          <SiteNav />
+          <main className="flex flex-1 flex-col">{children}</main>
+          <SiteFooter />
+        </WalletProvider>
       </body>
     </html>
   );
