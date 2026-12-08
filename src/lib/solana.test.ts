@@ -180,6 +180,98 @@ test("JSON-RPC 429 on the primary is retried on the fallback", async () => {
   assert.equal(seen.length, 2);
 });
 
+test("SOLANA_RPC_URL is tried first when set", async () => {
+  const seen: string[] = [];
+  process.env.SOLANA_RPC_URL = "https://helius.example/rpc-key";
+  try {
+    globalThis.fetch = (async (url: string) => {
+      seen.push(url);
+      return rpcResponse({
+        context: { slot: 1 },
+        value: {
+          amount: "1000000",
+          decimals: 6,
+          uiAmount: 1,
+          uiAmountString: "1",
+        },
+      });
+    }) as typeof fetch;
+    const s = await getTokenSupply(
+      "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    );
+    assert.equal(s.amount, "1000000");
+    assert.equal(seen[0], "https://helius.example/rpc-key");
+    assert.equal(seen.length, 1);
+  } finally {
+    delete process.env.SOLANA_RPC_URL;
+  }
+});
+
+test("an empty SOLANA_RPC_URL is ignored", async () => {
+  const seen: string[] = [];
+  process.env.SOLANA_RPC_URL = "   ";
+  try {
+    globalThis.fetch = (async (url: string) => {
+      seen.push(url);
+      return rpcResponse({
+        context: { slot: 1 },
+        value: {
+          amount: "1000000",
+          decimals: 6,
+          uiAmount: 1,
+          uiAmountString: "1",
+        },
+      });
+    }) as typeof fetch;
+    const s = await getTokenSupply(
+      "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    );
+    assert.equal(s.amount, "1000000");
+    assert.equal(seen[0], "https://api.mainnet-beta.solana.com");
+    assert.equal(seen.length, 1);
+  } finally {
+    delete process.env.SOLANA_RPC_URL;
+  }
+});
+
+test("HTTP 403 on the primary falls back to the second endpoint", async () => {
+  const seen: string[] = [];
+  globalThis.fetch = (async (url: string) => {
+    seen.push(url);
+    if (url.includes("api.mainnet-beta")) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    return rpcResponse({
+      context: { slot: 1 },
+      value: {
+        amount: "1000000",
+        decimals: 6,
+        uiAmount: 1,
+        uiAmountString: "1",
+      },
+    });
+  }) as typeof fetch;
+  const s = await getTokenSupply(
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  );
+  assert.equal(s.amount, "1000000");
+  assert.equal(seen.length, 2);
+});
+
+test("HTTP 403 on every endpoint rejects as unreachable", async () => {
+  globalThis.fetch = (async () =>
+    new Response("Forbidden", { status: 403 })) as typeof fetch;
+  await assert.rejects(
+    getTokenSupply("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"),
+    (err: unknown) => {
+      assert.ok(err instanceof SolanaError);
+      assert.equal(err.kind, "unavailable");
+      assert.match(err.message, /Solana RPC unreachable: Solana RPC HTTP 403/);
+      return true;
+    },
+  );
+});
+
 test("a hung primary endpoint times out and the fallback is tried", async () => {
   const seen: string[] = [];
   globalThis.fetch = ((url: string, init?: { signal?: AbortSignal }) => {

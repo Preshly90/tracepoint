@@ -45,7 +45,7 @@ All four milestones are integrated and deployed:
   recorded on-chain at a particular time; it does not prove every
   analytical conclusion in the memo is true.
 
-**Tests: 106/106 pass; TypeScript, lint and production build green.**
+**Tests: 110/110 pass; TypeScript, lint and production build green.**
 
 ## Known limitations
 
@@ -53,7 +53,9 @@ All four milestones are integrated and deployed:
   public Solana RPC returns 403 from Vercel, so the top-holders
   sub-field shows as unavailable. The app discloses this itself, and
   the holder-authority detector reports the gap instead of running on
-  missing data.
+  missing data. The fix is ready in code: set `SOLANA_RPC_URL` to a
+  dedicated endpoint (e.g. Helius) and it is tried first, with the
+  public endpoints as fallback.
 - **The live devnet anchor is not yet demonstrated:** the fingerprint
   + verification flow is delivered and working; the remaining step is
   a live on-chain anchor transaction, blocked on Solana faucet funding
@@ -93,6 +95,7 @@ Open http://localhost:3000.
 | Variable | Where | Notes |
 | --- | --- | --- |
 | `COINGECKO_API_KEY` | `.env.local` (gitignored) + Vercel Production/Preview | Pro key, header `x-cg-pro-api-key`, base `https://pro-api.coingecko.com/api/v3`. **Never** commit it, never expose it to browser code, never prefix it with `NEXT_PUBLIC_`. |
+| `SOLANA_RPC_URL` | `.env.local` (gitignored) + Vercel Production/Preview | Dedicated Solana JSON-RPC endpoint URL (e.g. a Helius `https://mainnet.helius-rpc.com/?api-key=…` URL), tried first for all on-chain reads; the free public endpoints remain as fallback. Optional — without it the public endpoints are used and top-holders 403s from Vercel. **Never** commit it, never expose it to browser code, never prefix it with `NEXT_PUBLIC_`. |
 
 ## Honest uncertainty
 

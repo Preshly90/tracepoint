@@ -2,10 +2,15 @@
  * Solana mainnet reads via raw JSON-RPC fetch — no @solana/web3.js,
  * no new dependency.
  *
- * - Primary RPC: https://api.mainnet-beta.solana.com, with
- *   https://solana-rpc.publicnode.com as fallback on transport failure
- *   or 5xx/429. JSON-RPC application errors are NOT retried on the
- *   fallback (the answer would be the same).
+ * - RPC endpoints, in try order: `SOLANA_RPC_URL` when set (a dedicated
+ *   endpoint, e.g. Helius — server-side only, set in Vercel, never
+ *   committed), then the free public endpoints
+ *   https://api.mainnet-beta.solana.com and
+ *   https://solana-rpc.publicnode.com as fallback. The public
+ *   endpoints 403 some calls from Vercel, so a 403 from one endpoint
+ *   falls through to the next, same as transport failure or 5xx/429.
+ *   JSON-RPC application errors are NOT retried on the fallback
+ *   (the answer would be the same).
  * - Mint-account layout is parsed by hand (82-byte SPL Token mint):
  *   mint-authority option (u32) + pubkey (32), supply (u64),
  *   decimals (u8), is-initialized (u8), freeze-authority option (u32)
@@ -30,10 +35,25 @@ export class SolanaError extends Error {
   }
 }
 
-const RPC_ENDPOINTS = [
+const PUBLIC_RPC_ENDPOINTS = [
   "https://api.mainnet-beta.solana.com",
   "https://solana-rpc.publicnode.com",
 ];
+
+/**
+ * RPC endpoints in try order. A dedicated endpoint configured via
+ * `SOLANA_RPC_URL` (server-side only — never `NEXT_PUBLIC_`, never
+ * committed) is tried first; the free public endpoints remain as
+ * fallback. Read per call so tests (and a redeploy) can change it
+ * without a module reload. Empty values are dropped.
+ */
+function getRpcEndpoints(): string[] {
+  const configured = process.env.SOLANA_RPC_URL?.trim();
+  const endpoints = configured
+    ? [configured, ...PUBLIC_RPC_ENDPOINTS]
+    : [...PUBLIC_RPC_ENDPOINTS];
+  return endpoints.filter((e) => e.length > 0);
+}
 
 /** Base58, 32–44 chars — same shape the search UI already accepts. */
 export const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -115,7 +135,7 @@ async function rpcCall<T>(
   params: unknown[],
 ): Promise<T> {
   let lastError: Error | null = null;
-  for (const endpoint of RPC_ENDPOINTS) {
+  for (const endpoint of getRpcEndpoints()) {
     let res: Response;
     try {
       res = await fetch(endpoint, {
@@ -130,9 +150,9 @@ async function rpcCall<T>(
       lastError = err instanceof Error ? err : new Error("network error");
       continue; // transport failure: try the fallback endpoint
     }
-    if (res.status === 429 || res.status >= 500) {
+    if (res.status === 403 || res.status === 429 || res.status >= 500) {
       lastError = new Error(`Solana RPC HTTP ${res.status}`);
-      continue; // try the fallback endpoint
+      continue; // try the next endpoint (public endpoints 403 from Vercel)
     }
     if (!res.ok) {
       throw new SolanaError(
