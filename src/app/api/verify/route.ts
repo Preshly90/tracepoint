@@ -4,6 +4,7 @@ import {
   extractMemo,
   fingerprintMemo,
   isFingerprint,
+  mainnetConnection,
   solscanDevnetTxUrl,
   verifyAgainstTransaction,
 } from "@/lib/proof";
@@ -42,12 +43,21 @@ async function verify(
 
   if (!txSignature) {
     // No transaction to check — report the recomputed fingerprint only.
+    // No on-chain check ran, so txFound/memoFound/match stay false; the
+    // memo-recompute check did run when a memo was supplied, so report
+    // it honestly instead of pretending it did not.
     return {
       fingerprint: expectedFingerprint ?? recomputedFingerprint,
       txFound: false,
       memoFound: false,
       match: false,
       onChainMemo: null,
+      network: "unknown",
+      wrongNetwork: false,
+      recomputedMatch:
+        recomputedFingerprint == null || expectedFingerprint == null
+          ? null
+          : recomputedFingerprint === expectedFingerprint,
       detail:
         "No transaction signature was supplied, so nothing on-chain was checked. The fingerprint below was recomputed from the memo you provided.",
       solscanUrl,
@@ -69,13 +79,51 @@ async function verify(
       memoFound: false,
       match: false,
       onChainMemo: null,
+      network: "unknown",
+      wrongNetwork: false,
+      recomputedMatch:
+        recomputedFingerprint == null || expectedFingerprint == null
+          ? null
+          : recomputedFingerprint === expectedFingerprint,
       detail: `Could not fetch the transaction from devnet: ${err instanceof Error ? err.message : "unknown RPC error"}`,
       solscanUrl,
     };
   }
 
+  // Devnet came back empty: check mainnet (read-only) so a mainnet
+  // signature is reported as wrong network instead of "not found".
+  // Any failure here falls back to the plain not-found result — the
+  // mainnet lookup is a courtesy distinction, never a blocker.
+  let mainnetTx = null;
+  if (tx === null) {
+    try {
+      mainnetTx = await mainnetConnection().getTransaction(txSignature, {
+        commitment: "confirmed",
+        maxSupportedTransactionVersion: 1,
+      });
+    } catch {
+      mainnetTx = null;
+    }
+  }
+
   // Without an expected fingerprint, report what the chain actually holds.
   if (!expectedFingerprint) {
+    if (tx === null && mainnetTx !== null) {
+      const onChainMemo = extractMemo(mainnetTx);
+      return {
+        fingerprint: onChainMemo,
+        txFound: false,
+        memoFound: onChainMemo !== null,
+        match: false,
+        onChainMemo,
+        network: "mainnet",
+        wrongNetwork: true,
+        recomputedMatch: null,
+        detail:
+          "Wrong network: this transaction exists on Solana mainnet, not devnet. TRACEPOINT anchors are devnet only, so a mainnet transaction can never verify a memo.",
+        solscanUrl,
+      };
+    }
     const onChainMemo = extractMemo(tx);
     return {
       fingerprint: onChainMemo,
@@ -83,9 +131,12 @@ async function verify(
       memoFound: onChainMemo !== null,
       match: false,
       onChainMemo,
+      network: tx !== null ? "devnet" : "unknown",
+      wrongNetwork: false,
+      recomputedMatch: null,
       detail:
         tx === null
-          ? "Transaction not found on Solana devnet. Check the signature — it may be mistyped, from another cluster, or not yet confirmed."
+          ? "Transaction not found on Solana devnet (and not on mainnet either). Check the signature — it may be mistyped, from another cluster, or not yet confirmed."
           : onChainMemo === null
             ? "Transaction found on devnet, but it carries no Memo instruction — it cannot be a TRACEPOINT anchor."
             : "Transaction found and its memo is shown below. No expected fingerprint was supplied, so no match was checked.",
@@ -93,7 +144,7 @@ async function verify(
     };
   }
 
-  const result = verifyAgainstTransaction(tx, expectedFingerprint, recomputedFingerprint);
+  const result = verifyAgainstTransaction(tx, expectedFingerprint, recomputedFingerprint, mainnetTx);
   return { ...result, solscanUrl };
 }
 

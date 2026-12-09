@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildMemo } from "../src/lib/memo";
+import { buildMemo, METHODOLOGY_VERSION, REPORT_VERSION } from "../src/lib/memo";
+import { fingerprintMemo } from "../src/lib/proof";
 import { runAllSignals } from "../src/lib/signals/index";
 import { buildFixtureInvestigation } from "../src/lib/data-source";
 import { baseOnchain, baseToken, makeInput } from "./fixtures";
@@ -109,5 +110,65 @@ describe("memo builder", () => {
     assert.ok(ids.includes("div-price-up-liq-down"), "divergence family");
     assert.ok(ids.includes("exit-impact-severe"), "exit-impact family");
     assert.ok(ids.includes("auth-mint-active"), "holder/authority family");
+  });
+});
+
+describe("memo report payload (spec §6 — fingerprint coverage)", () => {
+  function build(generatedAt = "2026-12-08T05:00:00.000Z") {
+    return buildMemo({
+      token: baseToken(),
+      chart: [],
+      onchain: baseOnchain(),
+      findings: [],
+      unavailable: [],
+      generatedAt,
+    });
+  }
+
+  it("carries report version, methodology version and generation time", () => {
+    const memo = build();
+    assert.equal(memo.version, REPORT_VERSION);
+    assert.equal(memo.version, 1);
+    assert.equal(memo.methodologyVersion, METHODOLOGY_VERSION);
+    assert.equal(memo.methodologyVersion, "1.0.0");
+    assert.equal(memo.generatedAt, "2026-12-08T05:00:00.000Z");
+  });
+
+  it("carries evidence references with data-source capture times", () => {
+    const memo = build();
+    assert.ok(memo.evidence.length >= 2, "expected at least coingecko + solscan refs");
+    const sources = memo.evidence.map((e) => e.source).sort();
+    assert.deepEqual(sources, ["coingecko", "solscan"]);
+    for (const entry of memo.evidence) {
+      assert.ok(entry.url, `evidence ${entry.source} must carry a URL`);
+      // Captured at the data-source retrieval time, never invented.
+      assert.equal(entry.capturedAt, "2026-12-08T05:00:00.000Z");
+    }
+    const cg = memo.evidence.find((e) => e.source === "coingecko");
+    assert.equal(cg?.url, "https://www.coingecko.com/en/coins/test-token");
+  });
+
+  it("uses supplied evidence as-is when the caller passes it", () => {
+    const supplied = [
+      { source: "CoinGecko token page", url: "https://example.invalid/cg", capturedAt: "2026-12-08T04:59:00.000Z" },
+      { source: "Solscan token account", url: null, capturedAt: "2026-12-08T04:59:30.000Z" },
+    ];
+    const memo = buildMemo({
+      token: baseToken(),
+      chart: [],
+      onchain: baseOnchain(),
+      findings: [],
+      unavailable: [],
+      generatedAt: "2026-12-08T05:00:00.000Z",
+      evidence: supplied,
+    });
+    assert.deepEqual(memo.evidence, supplied);
+  });
+
+  it("fingerprints identically for identical builds, differently when a covered field changes", async () => {
+    const fp = await fingerprintMemo(build());
+    assert.equal(fp, await fingerprintMemo(build()));
+    // A different capture time is different content.
+    assert.notEqual(fp, await fingerprintMemo(build("2026-12-08T05:00:01.000Z")));
   });
 });

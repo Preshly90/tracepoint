@@ -23,6 +23,30 @@ export interface MemoFigure {
   sourceUrl?: string;
 }
 
+/**
+ * One evidence reference carried inside the memo and bound into its
+ * fingerprint (spec §6): the source, where it can be re-checked, and
+ * when it was captured. `capturedAt` is the data-source retrieval time —
+ * the same instant as `generatedAt` for a memo built in one pass — never
+ * an invented timestamp.
+ */
+export interface MemoEvidence {
+  source: string;
+  url: string | null;
+  capturedAt: string;
+}
+
+/** Report version of the memo payload. Bump when the memo shape changes
+ *  in a way that must not verify against an older fingerprint. */
+export const REPORT_VERSION = 1;
+
+/**
+ * Methodology version of the signal engine that produced the findings.
+ * Bump whenever a signal detector's logic changes, so a fingerprint
+ * always names the methodology that produced it.
+ */
+export const METHODOLOGY_VERSION = "1.0.0";
+
 export interface MemoSection {
   id: string;
   title: string;
@@ -34,10 +58,16 @@ export type VerdictLevel = "low" | "moderate" | "elevated" | "high";
 
 export interface Memo {
   id: string;
+  /** Report version (see REPORT_VERSION). Part of the fingerprint. */
+  version: number;
+  /** Signal-engine methodology version. Part of the fingerprint. */
+  methodologyVersion: string;
   tokenAddress: string;
   name: string;
   symbol: string;
   generatedAt: string; // ISO timestamp, supplied by the caller
+  /** Evidence references with data-source capture times. Part of the fingerprint. */
+  evidence: MemoEvidence[];
   verdict: { level: VerdictLevel; headline: string; text: string };
   sections: MemoSection[];
   findings: Finding[];
@@ -57,6 +87,14 @@ export interface BuildMemoInput {
   unavailable: string[];
   /** Caller-supplied ISO timestamp — keeps the builder deterministic. */
   generatedAt: string;
+  /**
+   * Evidence references to carry in the memo. When omitted they are
+   * derived from `token.sourceUrls` with `capturedAt` = `generatedAt`
+   * (the data-source retrieval time). Pass the investigation's evidence
+   * locker entries here when they are available, so the memo names the
+   * exact sources each figure was checked against.
+   */
+  evidence?: MemoEvidence[];
 }
 
 function verdictFor(findings: Finding[]): Memo["verdict"] {
@@ -94,6 +132,21 @@ export function buildMemo(input: BuildMemoInput): Memo {
   const { token, onchain, findings, unavailable, generatedAt } = input;
   const cg = token.sourceUrls["coingecko"] ?? "";
   const solscan = token.sourceUrls["solscan"] ?? token.sourceUrls["solana-explorer"] ?? "";
+
+  // Evidence references bound into the fingerprint: every source the
+  // memo's figures link back to, with the time it was captured. Supplied
+  // evidence wins; otherwise derive from the token's source URLs, with
+  // capturedAt = generatedAt (the data-source retrieval time — the memo
+  // is built from data retrieved at that instant).
+  const evidence: MemoEvidence[] =
+    input.evidence ??
+    Object.keys(token.sourceUrls)
+      .sort()
+      .map((source) => ({
+        source,
+        url: token.sourceUrls[source] || null,
+        capturedAt: generatedAt,
+      }));
 
   const totalSupply = supplyToTokens(token.totalSupply, token.decimals);
   const topHolders = onchain.topHolders ?? [];
@@ -267,10 +320,13 @@ export function buildMemo(input: BuildMemoInput): Memo {
 
   return {
     id: `memo-${token.address.slice(0, 8)}-${generatedAt.replace(/[^0-9]/g, "").slice(0, 14)}`,
+    version: REPORT_VERSION,
+    methodologyVersion: METHODOLOGY_VERSION,
     tokenAddress: token.address,
     name: token.name,
     symbol: token.symbol,
     generatedAt,
+    evidence,
     verdict,
     sections,
     findings,

@@ -14,9 +14,12 @@
  */
 import type { SignalInput, SignalResult } from "./types";
 import { fmtPct, fmtUsd, pctChange } from "./util";
+import { validateSeries } from "../history";
 
 const COINGECKO_URL = (token: SignalInput["token"]) =>
   token.sourceUrls["coingecko"] ?? token.sourceUrls["dexscreener"] ?? "";
+
+const DAY_MS = 86_400_000;
 
 export function detectLiquidityDeterioration(input: SignalInput): SignalResult {
   const { token, series } = input;
@@ -90,12 +93,26 @@ export function detectLiquidityDeterioration(input: SignalInput): SignalResult {
   }
 
   // Liquidity trend from the reserve/liquidity series, where available.
-  const liqSeries = series?.liquidity ?? [];
-  if (liqSeries.length >= 2) {
+  // The series is validated first: a missing, sparse, stale or invalid
+  // series means the trend check reports that it could not run — never
+  // a finding from nothing. Only cleaned, aligned points are used.
+  const validation = validateSeries(series?.liquidity, {
+    minPoints: 2,
+    expectedIntervalMs: DAY_MS,
+    maxAgeMs: 2 * DAY_MS,
+    seriesLabel: "liquidity",
+    checkLabel: "liquidity-trend",
+  });
+  if (validation.status !== "ok") {
+    unavailable.push(validation.reason as string);
+  } else {
+    const liqSeries = validation.points;
     const first = liqSeries[0].value;
     const last = liqSeries[liqSeries.length - 1].value;
     const change = pctChange(first, last);
-    if (change != null) {
+    if (change == null) {
+      unavailable.push("The liquidity series starts at zero, so its percentage change could not be computed.");
+    } else {
       if (change <= -30) {
         findings.push({
           id: "liq-trend-falling-fast",
@@ -125,10 +142,6 @@ export function detectLiquidityDeterioration(input: SignalInput): SignalResult {
         });
       }
     }
-  } else if (series?.liquidity !== undefined) {
-    unavailable.push("The liquidity series had fewer than 2 points, so the liquidity-trend check could not run.");
-  } else {
-    unavailable.push("No liquidity history was available, so the liquidity-trend check could not run (only the current snapshot was checked).");
   }
 
   return { findings, unavailable };

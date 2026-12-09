@@ -18,7 +18,18 @@
  * - Missing accounts / data are typed errors, never zeros.
  */
 
-import type { HolderInfo, OnChainInfo, SourceRef } from "./types";
+import bs58 from "bs58";
+import type {
+  AuthorityState,
+  HolderInfo,
+  OnChainInfo,
+  SourceRef,
+  TokenAccountInfo,
+} from "./types";
+import {
+  activeAuthority,
+  revokedAuthority,
+} from "./types";
 
 export type SolanaErrorKind = "not-found" | "unavailable" | "invalid-address";
 
@@ -62,6 +73,21 @@ export function isBase58Address(value: string): boolean {
   return BASE58_RE.test(value);
 }
 
+/**
+ * Strict Solana public-key validation: decode base58 and confirm the
+ * decoded key is exactly 32 bytes. A 32–44 char base58 string that
+ * does not decode to 32 bytes is NOT a valid public key — the RPC
+ * would reject it, so it is rejected here first.
+ */
+export function isValidPublicKey(value: string): boolean {
+  if (!BASE58_RE.test(value)) return false;
+  try {
+    return bs58.decode(value).length === 32;
+  } catch {
+    return false;
+  }
+}
+
 export function solscanTokenSource(address: string): SourceRef {
   return {
     label: "Solana RPC (via Solscan)",
@@ -101,13 +127,22 @@ export interface MintInfo {
 
 /**
  * Parse the 82-byte SPL Token mint account layout.
- * Returns null when the data is not a mint account.
+ * Returns null when the data is not a mint account. The authority
+ * option fields must be exactly 0 (revoked) or 1 (active); any other
+ * value is malformed data, not a revoked authority — it also returns
+ * null, so a corrupt read is never rendered as "revoked".
  */
 export function parseMintAccount(data: Uint8Array): MintInfo | null {
   if (data.length < 82) return null;
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const mintAuthorityOption = view.getUint32(0, true);
   const freezeAuthorityOption = view.getUint32(46, true);
+  if (
+    (mintAuthorityOption !== 0 && mintAuthorityOption !== 1) ||
+    (freezeAuthorityOption !== 0 && freezeAuthorityOption !== 1)
+  ) {
+    return null;
+  }
   const supply = view.getBigUint64(36, true);
   return {
     mintAuthority:
@@ -194,11 +229,11 @@ async function rpcCall<T>(
 }
 
 function assertAddress(address: string): void {
-  if (!isBase58Address(address)) {
+  if (!isValidPublicKey(address)) {
     throw new SolanaError(
       "invalid-address",
       400,
-      "Not a valid Solana address (base58, 32–44 characters).",
+      "Not a valid Solana address (base58 public key, exactly 32 bytes when decoded).",
     );
   }
 }
@@ -318,6 +353,151 @@ export async function getTokenLargestAccounts(
     }));
 }
 
+interface GetMultipleAccountsResult {
+  value?: Array<
+    | {
+        data?:
+          | {
+              parsed?: { info?: { owner?: unknown }; type?: unknown };
+              program?: unknown;
+              space?: unknown;
+            }
+          | [string, string]
+          | string
+          | null;
+        executable?: unknown;
+        lamports?: unknown;
+        owner?: unknown;
+        rentEpoch?: unknown;
+        space?: unknown;
+      }
+    | null
+  >;
+}
+
+/**
+ * Resolve the OWNER wallet of each token account. `getMultipleAccounts`
+ * with `jsonParsed` encoding returns the owner in
+ * `data.parsed.info.owner`; accounts where that is missing (or the
+ * account is closed) fall back to a raw base64 read, where the owner
+ * sits at bytes 32..64 of the SPL Token account layout. Returns a map
+ * of token-account address → owner address, or null when the owner
+ * could not be resolved for that account. Never throws for a single
+ * bad account — unresolvable owners are null, not errors.
+ */
+export async function getTokenAccountOwners(
+  addresses: string[],
+): Promise<Map<string, string | null>> {
+  const owners = new Map<string, string | null>();
+  if (addresses.length === 0) return owners;
+
+  const chunks: string[][] = [];
+  for (let i = 0; i < addresses.length; i += 100) {
+    chunks.push(addresses.slice(i, i + 100));
+  }
+
+  for (const chunk of chunks) {
+    // Preferred path: parsed account info carries the owner directly.
+    const parsed = await rpcCall<GetMultipleAccountsResult>(
+      "getMultipleAccounts",
+      [chunk, { encoding: "jsonParsed" }],
+    );
+    const needRaw: string[] = [];
+    const values = Array.isArray(parsed.value) ? parsed.value : [];
+    chunk.forEach((address, i) => {
+      const entry = values[i];
+      const data = entry?.data;
+      let owner: string | null = null;
+      if (data && typeof data === "object" && !Array.isArray(data)) {
+        const info = data.parsed?.info;
+        if (
+          data.parsed?.type === "account" &&
+          info &&
+          typeof info.owner === "string"
+        ) {
+          owner = info.owner;
+        }
+      }
+      owners.set(address, owner);
+      if (owner === null) needRaw.push(address);
+    });
+
+    // Fallback path: raw layout — owner pubkey at bytes 32..64.
+    if (needRaw.length > 0) {
+      const raw = await rpcCall<GetMultipleAccountsResult>(
+        "getMultipleAccounts",
+        [needRaw, { encoding: "base64" }],
+      );
+      const rawValues = Array.isArray(raw.value) ? raw.value : [];
+      needRaw.forEach((address, i) => {
+        const entry = rawValues[i];
+        const data = entry?.data;
+        if (Array.isArray(data) && typeof data[0] === "string") {
+          try {
+            const bytes = Buffer.from(data[0], "base64");
+            if (bytes.length >= 64) {
+              owners.set(address, base58Encode(bytes.slice(32, 64)));
+            }
+          } catch {
+            // Leave the owner unresolved (null).
+          }
+        }
+      });
+    }
+  }
+  return owners;
+}
+
+/**
+ * True when an RPC failure message means the provider cannot enumerate
+ * largest accounts for this mint at all — the known mega-token case
+ * (USDC, wSOL: Helius answers "too many accounts requested"). Such a
+ * failure is an explicit unavailable reason, never an empty list.
+ */
+export function isLargestAccountsLimitError(message: string): boolean {
+  return /too many accounts/i.test(message) || /largest accounts/i.test(message);
+}
+
+/** Share of supply in percent, computed with BigInt — no float loss. */
+export function sharePercentRaw(
+  amount: string,
+  totalSupplyRaw: string,
+): number | null {
+  let amountBig: bigint;
+  let supplyBig: bigint;
+  try {
+    amountBig = BigInt(amount);
+    supplyBig = BigInt(totalSupplyRaw);
+  } catch {
+    return null;
+  }
+  if (supplyBig <= BigInt(0) || amountBig < BigInt(0)) return null;
+  // Basis points at 4 decimal places, then scale to percent.
+  const scaled = (amountBig * BigInt(1_000_000)) / supplyBig;
+  return Number(scaled) / 10_000;
+}
+
+/** Add two raw base-unit amount strings exactly; falls back to the larger on malformed input. */
+function addRawAmounts(a: string, b: string): string {
+  try {
+    return (BigInt(a) + BigInt(b)).toString();
+  } catch {
+    return compareRawAmounts(a, b) >= 0 ? a : b;
+  }
+}
+
+/** Compare two raw base-unit amount strings: -1, 0, or 1. Malformed input compares by float. */
+function compareRawAmounts(a: string, b: string): number {
+  try {
+    const diff = BigInt(a) - BigInt(b);
+    return diff > BigInt(0) ? 1 : diff < BigInt(0) ? -1 : 0;
+  } catch {
+    const na = Number(a);
+    const nb = Number(b);
+    return na > nb ? 1 : na < nb ? -1 : 0;
+  }
+}
+
 /** `getHealth` liveness check for /api/health. */
 export async function getSolanaHealth(): Promise<boolean> {
   try {
@@ -338,12 +518,27 @@ function sharePercent(
   return (uiAmount / totalSupplyUi) * 100;
 }
 
+/** Authority state from a verified mint parse (never unknown here — the parse is verified data). */
+function authorityStateFromMint(address: string | null): AuthorityState {
+  return address === null ? revokedAuthority() : activeAuthority(address);
+}
+
 /**
  * Full on-chain picture for a mint: supply, authorities, top holders.
  * Supply and holders are fetched after the mint account is confirmed;
  * if the holder fetch fails, the rest is still returned and the
  * failure is recorded in `topHoldersUnavailableReason` (the route
  * layer turns it into an `unavailable` entry).
+ *
+ * Holders are reported two ways: `topTokenAccounts` is the raw
+ * largest-token-account list, and `topHolders` aggregates those
+ * accounts by resolved owner wallet. Balances whose owner cannot be
+ * resolved stay as individual token-account entries labelled
+ * `attribution: "unattributed"` — raw concentration and
+ * beneficial-owner concentration are different numbers and are never
+ * conflated. Owner resolution failing never fails the whole call: the
+ * holders fall back to unattributed and the reason is recorded in
+ * `holderAttributionUnavailableReason`.
  */
 export async function getOnChainInfo(address: string): Promise<OnChainInfo> {
   assertAddress(address);
@@ -358,40 +553,125 @@ export async function getOnChainInfo(address: string): Promise<OnChainInfo> {
     supplyRes.status === "fulfilled" ? supplyRes.value : null;
   const rawHolders =
     holdersRes.status === "fulfilled" ? holdersRes.value : [];
-  const topHoldersUnavailableReason =
-    holdersRes.status === "rejected"
-      ? holdersRes.reason instanceof Error
+  let topHoldersUnavailableReason: string | null = null;
+  if (holdersRes.status === "rejected") {
+    const rawReason =
+      holdersRes.reason instanceof Error
         ? holdersRes.reason.message
-        : "Top-holder data unavailable from Solana RPC."
-      : null;
+        : "Top-holder data unavailable from Solana RPC.";
+    topHoldersUnavailableReason = isLargestAccountsLimitError(rawReason)
+      ? `Top-holder data is unavailable for this token: the RPC cannot enumerate largest accounts for very large mints such as USDC and wSOL (${rawReason}). Holder concentration could not be measured.`
+      : rawReason;
+  }
 
+  const totalSupplyRaw = supply?.amount ?? mint.supply;
   const totalSupplyUi =
     supply?.uiAmount ??
     (supply
       ? Number(supply.amount) / 10 ** supply.decimals
       : Number(mint.supply) / 10 ** mint.decimals);
-  const holders: HolderInfo[] = rawHolders.map((h) => ({
+
+  // Raw largest token accounts, with BigInt-exact shares.
+  const topTokenAccounts: TokenAccountInfo[] = rawHolders.map((h) => ({
     address: h.address,
+    owner: null,
     amount: h.amount,
     uiAmount: h.uiAmount,
-    sharePercent: sharePercent(h.uiAmount, totalSupplyUi),
+    sharePercent:
+      sharePercentRaw(h.amount, totalSupplyRaw) ??
+      sharePercent(h.uiAmount, totalSupplyUi),
   }));
-  const topShare = holders.reduce<number | null>((acc, h) => {
-    if (h.sharePercent === null) return acc;
-    return (acc ?? 0) + h.sharePercent;
-  }, null);
+
+  // Resolve owners (best effort — failure falls back to unattributed).
+  let holderAttributionUnavailableReason: string | null = null;
+  let owners = new Map<string, string | null>();
+  if (topTokenAccounts.length > 0) {
+    try {
+      owners = await getTokenAccountOwners(
+        topTokenAccounts.map((a) => a.address),
+      );
+    } catch (err) {
+      holderAttributionUnavailableReason =
+        err instanceof Error
+          ? `Token-account owners could not be resolved: ${err.message}`
+          : "Token-account owners could not be resolved.";
+    }
+  }
+  for (const account of topTokenAccounts) {
+    const owner = owners.get(account.address);
+    if (owner) account.owner = owner;
+  }
+
+  // Aggregate by owner. Unattributed accounts stay separate entries.
+  const byOwner = new Map<string, HolderInfo>();
+  const unattributed: HolderInfo[] = [];
+  for (const account of topTokenAccounts) {
+    if (account.owner) {
+      const existing = byOwner.get(account.owner);
+      if (existing) {
+        existing.amount = addRawAmounts(existing.amount, account.amount);
+        existing.tokenAccounts = [
+          ...(existing.tokenAccounts ?? []),
+          account.address,
+        ];
+        existing.uiAmount =
+          existing.uiAmount !== null && account.uiAmount !== null
+            ? existing.uiAmount + account.uiAmount
+            : null;
+        existing.sharePercent =
+          sharePercentRaw(existing.amount, totalSupplyRaw) ??
+          sharePercent(existing.uiAmount, totalSupplyUi);
+      } else {
+        byOwner.set(account.owner, {
+          address: account.owner,
+          amount: account.amount,
+          uiAmount: account.uiAmount,
+          sharePercent: account.sharePercent,
+          tokenAccounts: [account.address],
+          attribution: "owner",
+        });
+      }
+    } else {
+      unattributed.push({
+        address: account.address,
+        amount: account.amount,
+        uiAmount: account.uiAmount,
+        sharePercent: account.sharePercent,
+        tokenAccounts: [account.address],
+        attribution: "unattributed",
+      });
+    }
+  }
+  // Biggest first (BigInt compare — amounts can exceed 2^53).
+  const topHolders = [...byOwner.values(), ...unattributed].sort(
+    (a, b) => compareRawAmounts(b.amount, a.amount),
+  );
+
+  const sumShares = (holders: { sharePercent: number | null }[]) =>
+    holders.reduce<number | null>((acc, h) => {
+      if (h.sharePercent === null) return acc;
+      return (acc ?? 0) + h.sharePercent;
+    }, null);
+
+  const mintAuthorityState = authorityStateFromMint(mint.mintAuthority);
+  const freezeAuthorityState = authorityStateFromMint(mint.freezeAuthority);
 
   return {
     address,
-    supply: supply?.amount ?? mint.supply,
+    supply: totalSupplyRaw,
     supplyUiAmount: totalSupplyUi,
     decimals: supply?.decimals ?? mint.decimals,
     mintAuthority: mint.mintAuthority,
     freezeAuthority: mint.freezeAuthority,
+    mintAuthorityState,
+    freezeAuthorityState,
     isInitialized: mint.isInitialized,
-    topHolders: holders,
-    topHoldersSharePercent: topShare,
+    topHolders,
+    topTokenAccounts,
+    topHoldersSharePercent: sumShares(topHolders),
+    topTokenAccountsSharePercent: sumShares(topTokenAccounts),
     topHoldersUnavailableReason,
+    holderAttributionUnavailableReason,
     source: solscanTokenSource(address),
   };
 }

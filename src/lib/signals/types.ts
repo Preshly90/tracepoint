@@ -10,6 +10,10 @@
  * Rule: missing data is `null` and means "unavailable", never zero.
  */
 
+import type { AuthorityState } from "../types";
+
+export type { AuthorityState } from "../types";
+
 export interface TokenData {
   address: string;
   name: string;
@@ -42,11 +46,33 @@ export interface HolderInfo {
   address: string;
   amount: string;
   pct: number | null;
+  /**
+   * Token account addresses aggregated into this entry (owner
+   * aggregation). Absent on legacy payloads.
+   */
+  tokenAccounts?: string[];
+  /**
+   * "owner" when `address` is the resolved beneficial-owner wallet;
+   * "unattributed" when the owner could not be resolved and `address`
+   * is a raw token account. Absent on legacy payloads — treat as
+   * unattributed, never as a verified owner.
+   */
+  attribution?: "owner" | "unattributed";
 }
 
 export interface OnChainInfo {
+  /**
+   * DERIVED legacy field: the authority address when verified active,
+   * otherwise null. Null does NOT mean revoked — it also covers
+   * `unknown`. Read `mintAuthorityState` / `freezeAuthorityState`.
+   */
   mintAuthority: string | null;
+  /** Same derived-field warning as `mintAuthority`. */
   freezeAuthority: string | null;
+  /** Authoritative mint-authority state: active, revoked, or unknown. */
+  mintAuthorityState: AuthorityState;
+  /** Authoritative freeze-authority state: active, revoked, or unknown. */
+  freezeAuthorityState: AuthorityState;
   supply: string | null;
   topHolders: HolderInfo[];
 }
@@ -83,6 +109,48 @@ export interface SignalResult {
   findings: Finding[];
   /** Human-readable reasons a check was skipped (data unavailable). */
   unavailable: string[];
+  /**
+   * Whether this family actually ran its check(s). True when at least
+   * one sub-check evaluated its inputs; false when every sub-check
+   * was skipped for missing data. Detectors that know set it
+   * explicitly; the runner infers it from the inputs otherwise.
+   */
+  ran?: boolean;
+  /** Stable id of this signal family, e.g. "holder-authority". */
+  checkId?: string;
+}
+
+/**
+ * Coverage outcome for a whole verdict (spec §5.5): a verdict must
+ * not sound reassuring when the checks behind it did not run.
+ * - `adequate`: every check ran.
+ * - `partial`: at least one check ran and at least one key check ran.
+ * - `insufficient`: no check ran, or no key check ran — the verdict
+ *   is not evidence-backed and must be presented as such.
+ */
+export type VerdictCoverage = "adequate" | "partial" | "insufficient";
+
+/** One check's coverage outcome. */
+export interface CoverageCheck {
+  checkId: string;
+  ran: boolean;
+  /** Why the check did not run (only when `ran` is false). */
+  skippedReason?: string;
+}
+
+/** Evidence-coverage report for a full signal run. */
+export interface CoverageReport {
+  coverage: VerdictCoverage;
+  /** Every check attempted, in run order. */
+  checks: CoverageCheck[];
+  /** Ids of checks that were attempted. */
+  checksAttempted: string[];
+  /** Ids of checks that actually ran. */
+  checksCompleted: string[];
+  /** Checks that did not run, with the reason each was skipped. */
+  checksSkipped: { check: string; reason: string }[];
+  /** Missing data that would materially improve confidence. */
+  wouldImprove: string[];
 }
 
 export interface SignalInput {

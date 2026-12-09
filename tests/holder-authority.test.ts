@@ -1,6 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { detectHolderAuthority } from "../src/lib/signals/holder-authority";
+import {
+  detectHolderAuthority,
+  resolveAuthorityState,
+} from "../src/lib/signals/holder-authority";
 import { makeInput } from "./fixtures";
 
 describe("holder-authority", () => {
@@ -69,5 +72,107 @@ describe("holder-authority", () => {
   it("is deterministic", () => {
     const input = makeInput({}, { mintAuthority: "MintAuth11111111111111111111111111111111" });
     assert.deepEqual(detectHolderAuthority(input), detectHolderAuthority(input));
+  });
+
+  it("never reports an unknown mint authority as revoked", () => {
+    const { findings, unavailable, ran } = detectHolderAuthority(
+      makeInput(
+        {},
+        {
+          mintAuthorityState: { status: "unknown", reason: "Solana RPC failed." },
+          freezeAuthorityState: { status: "revoked" },
+        },
+      ),
+    );
+    assert.ok(!findings.some((f) => f.id === "auth-mint-revoked"));
+    assert.ok(!findings.some((f) => f.id === "auth-mint-active"));
+    assert.ok(
+      unavailable.some((u) => u.includes("Mint authority state could not be verified")),
+      "expected an unavailable reason for the mint authority",
+    );
+    // Freeze state is known, so the family still ran.
+    assert.equal(ran, true);
+  });
+
+  it("never reports an unknown freeze authority as revoked or active", () => {
+    const { findings, unavailable } = detectHolderAuthority(
+      makeInput(
+        {},
+        {
+          freezeAuthorityState: { status: "unknown", reason: "Not fetched." },
+        },
+      ),
+    );
+    assert.ok(!findings.some((f) => f.id === "auth-freeze-active"));
+    assert.ok(
+      unavailable.some((u) => u.includes("Freeze authority state could not be verified")),
+    );
+  });
+
+  it("marks the check as not run when both authorities are unknown and no holders exist", () => {
+    const { findings, unavailable, ran, checkId } = detectHolderAuthority(
+      makeInput(
+        {},
+        {
+          mintAuthorityState: { status: "unknown", reason: "RPC failed." },
+          freezeAuthorityState: { status: "unknown", reason: "RPC failed." },
+          topHolders: [],
+        },
+      ),
+    );
+    assert.equal(checkId, "holder-authority");
+    assert.equal(ran, false);
+    assert.equal(findings.length, 0);
+    assert.ok(unavailable.length >= 2);
+  });
+
+  it("resolveAuthorityState: legacy null is unknown, never revoked", () => {
+    const state = resolveAuthorityState(undefined, null);
+    assert.equal(state.status, "unknown");
+    const active = resolveAuthorityState(undefined, "MintAuth11111111111111111111111111111111");
+    assert.equal(active.status, "active");
+    if (active.status === "active") {
+      assert.equal(active.address, "MintAuth11111111111111111111111111111111");
+    }
+    const explicit = resolveAuthorityState(
+      { status: "revoked" },
+      "MintAuth11111111111111111111111111111111",
+    );
+    assert.equal(explicit.status, "revoked");
+  });
+
+  it("words an unattributed top holder as a token account, not a wallet", () => {
+    const { findings } = detectHolderAuthority(
+      makeInput(
+        {},
+        {
+          topHolders: [
+            { address: "Acct111111111111111111111111111111111111", amount: "3400000000000", pct: 34, attribution: "unattributed" },
+            { address: "HolderB1111111111111111111111111111111111", amount: "100000000000", pct: 1, attribution: "owner" },
+          ],
+        },
+      ),
+    );
+    const f = findings.find((x) => x.id === "holders-top1-extreme");
+    assert.ok(f);
+    assert.ok(f.summary.includes("token account"), f.summary);
+    assert.ok(f.summary.includes("could not be resolved"));
+  });
+
+  it("words a resolved-owner top holder as a wallet", () => {
+    const { findings } = detectHolderAuthority(
+      makeInput(
+        {},
+        {
+          topHolders: [
+            { address: "Whale11111111111111111111111111111111111", amount: "3400000000000", pct: 34, attribution: "owner" },
+            { address: "HolderB1111111111111111111111111111111111", amount: "100000000000", pct: 1, attribution: "owner" },
+          ],
+        },
+      ),
+    );
+    const f = findings.find((x) => x.id === "holders-top1-extreme");
+    assert.ok(f);
+    assert.ok(f.summary.includes("single wallet holds"));
   });
 });

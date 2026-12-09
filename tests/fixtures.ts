@@ -1,5 +1,34 @@
 /** Shared fixtures for the engine unit tests. All values are invented test data. */
 import type { OnChainInfo, SignalInput, TokenData } from "../src/lib/signals/types";
+import type { ExitPool } from "../src/lib/signals/exit-impact";
+import type { SeriesPoint } from "../src/lib/signals/types";
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Daily series from explicit values, oldest first. The last point is
+ * `ageMs` old (0 = now). Timestamps are exactly one day apart unless
+ * the values imply otherwise.
+ */
+export function dailySeries(values: number[], ageMs = 0): SeriesPoint[] {
+  const now = Date.now();
+  return values.map((value, i) => ({
+    t: now - (values.length - 1 - i) * DAY_MS - ageMs,
+    value,
+  }));
+}
+
+/** One constant-product pool fixture (Raydium AMM) for exit tests. */
+export function exitPool(overrides: Partial<ExitPool> = {}): ExitPool {
+  return {
+    poolAddress: "PoolA111111111111111111111111111111111111",
+    dexId: "raydium",
+    name: "TEST / USDC",
+    reserveUsd: 2_000_000,
+    feePct: 0.25,
+    ...overrides,
+  };
+}
 
 export function baseToken(overrides: Partial<TokenData> = {}): TokenData {
   return {
@@ -25,9 +54,24 @@ export function baseToken(overrides: Partial<TokenData> = {}): TokenData {
 }
 
 export function baseOnchain(overrides: Partial<OnChainInfo> = {}): OnChainInfo {
+  const mintAuthority = overrides.mintAuthority ?? null;
+  const freezeAuthority = overrides.freezeAuthority ?? null;
   return {
-    mintAuthority: null,
-    freezeAuthority: null,
+    mintAuthority,
+    freezeAuthority,
+    // Authority states derived from the (legacy) address fields: a
+    // present address is verified active, a null is verified revoked.
+    // Explicit state overrides win when supplied.
+    mintAuthorityState:
+      overrides.mintAuthorityState ??
+      (mintAuthority
+        ? { status: "active", address: mintAuthority }
+        : { status: "revoked" }),
+    freezeAuthorityState:
+      overrides.freezeAuthorityState ??
+      (freezeAuthority
+        ? { status: "active", address: freezeAuthority }
+        : { status: "revoked" }),
     supply: "10000000000000",
     topHolders: [
       { address: "HolderA1111111111111111111111111111111111", amount: "500000000000", pct: 5 },

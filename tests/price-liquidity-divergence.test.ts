@@ -1,7 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { detectPriceLiquidityDivergence } from "../src/lib/signals/price-liquidity-divergence";
-import { liquiditySeries, makeInput } from "./fixtures";
+import { dailySeries, liquiditySeries, makeInput } from "./fixtures";
+
+const DAY_MS = 86_400_000;
 
 describe("price-liquidity-divergence", () => {
   it("flags price up >=20% while liquidity down >=15% as high", () => {
@@ -61,5 +63,48 @@ describe("price-liquidity-divergence", () => {
   it("is deterministic", () => {
     const input = makeInput({ priceChange24h: 38 }, {}, { liquidity: liquiditySeries(100_000, 80_000) });
     assert.deepEqual(detectPriceLiquidityDivergence(input), detectPriceLiquidityDivergence(input));
+  });
+
+  it("sparse series: a single point cannot support a divergence finding", () => {
+    const { findings, unavailable } = detectPriceLiquidityDivergence(
+      makeInput({ priceChange24h: 38 }, {}, { liquidity: dailySeries([100_000]) }),
+    );
+    assert.equal(findings.length, 0);
+    assert.ok(unavailable.some((u) => u.includes("only 1 usable point")));
+  });
+
+  it("stale series: a series ending 5 days ago does not run the divergence check", () => {
+    const { findings, unavailable } = detectPriceLiquidityDivergence(
+      makeInput({ priceChange24h: 38 }, {}, { liquidity: dailySeries([100_000, 80_000], 5 * DAY_MS) }),
+    );
+    assert.equal(findings.length, 0);
+    assert.ok(unavailable.some((u) => u.includes("stale")));
+  });
+
+  it("zero/negative values: a series starting at zero cannot compute a change", () => {
+    const { findings, unavailable } = detectPriceLiquidityDivergence(
+      makeInput({ priceChange24h: 38 }, {}, { liquidity: dailySeries([0, 100_000]) }),
+    );
+    assert.equal(findings.length, 0);
+    assert.ok(unavailable.some((u) => u.includes("starts at zero")));
+  });
+
+  it("zero/negative values: negative points are dropped, the check runs on the rest", () => {
+    const { findings } = detectPriceLiquidityDivergence(
+      makeInput({ priceChange24h: 38 }, {}, {
+        liquidity: dailySeries([100_000, -5, 90_000, 80_000]),
+      }),
+    );
+    // Cleaned first→last is 100k → 80k (-20%) with price +38%: high divergence.
+    assert.ok(findings.some((f) => f.id === "div-price-up-liq-down"));
+  });
+
+  it("mismatched timestamps: unsorted points are aligned before the change is read", () => {
+    const series = dailySeries([100_000, 95_000, 90_000, 85_000, 80_000]);
+    const shuffled = [series[4], series[0], series[3], series[1], series[2]];
+    const { findings } = detectPriceLiquidityDivergence(
+      makeInput({ priceChange24h: 38 }, {}, { liquidity: shuffled }),
+    );
+    assert.ok(findings.some((f) => f.id === "div-price-up-liq-down"));
   });
 });

@@ -17,6 +17,8 @@ import type {
   SourceRef,
   TokenData,
 } from "./types";
+import type { SeriesPoint } from "./signals/types";
+import { aggregatePoolVolumeSeries } from "./history";
 
 export const COINGECKO_ATTRIBUTION = "Data by CoinGecko API";
 export const COINGECKO_PRO_BASE = "https://pro-api.coingecko.com/api/v3";
@@ -357,3 +359,286 @@ export async function pingCoinGecko(): Promise<boolean> {
     return false;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Pool-level history (Phase 2, P0).
+//
+// Genuine pool-level observations from the CoinGecko Onchain API:
+// - `GET /onchain/networks/solana/tokens/{address}/pools` — current
+//   per-pool reserves (`reserve_in_usd`), 24h volume and the reported
+//   pool fee (`pool_fee_percentage`), plus the DEX for each pool.
+// - `GET /onchain/networks/solana/pools/{pool}/ohlcv/{timeframe}` —
+//   per-pool OHLCV candles; the `volume_usd` element of each candle is
+//   real observed per-pool volume history (timestamps are Unix seconds).
+//
+// What the documented Onchain API does NOT expose: a historical
+// liquidity (reserve) series per pool. Only the current reserve
+// snapshot is available, so `getTokenPoolHistory` reports liquidity
+// history as unavailable with that reason instead of inventing one.
+// Historical detectors must therefore run on the per-pool volume
+// series (real) and treat the liquidity series as absent.
+// ---------------------------------------------------------------------------
+
+/** One pool from GET /onchain/networks/solana/tokens/{address}/pools. */
+export interface PoolInfo {
+  address: string;
+  name: string;
+  /** CoinGecko DEX id, e.g. "raydium", "raydium-clmm", "orca". Null when unreported. */
+  dexId: string | null;
+  /** Current total reserves, USD (`reserve_in_usd`). Null when unreported. */
+  reserveUsd: number | null;
+  /** 24h volume, USD. Null when unreported. */
+  volume24hUsd: number | null;
+  /** Reported pool fee, percent (e.g. 0.25 means 0.25%). Null when unreported. */
+  feePct: number | null;
+  baseTokenPriceUsd: number | null;
+  poolCreatedAt: string | null;
+  /** GeckoTerminal pool page for this pool. */
+  sourceUrl: string;
+}
+
+interface TokenPoolsResponse {
+  data?: Array<{
+    attributes?: {
+      address?: unknown;
+      name?: unknown;
+      reserve_in_usd?: unknown;
+      volume_usd?: { h24?: unknown };
+      pool_fee_percentage?: unknown;
+      base_token_price_usd?: unknown;
+      pool_created_at?: unknown;
+    };
+    relationships?: {
+      dex?: { data?: { id?: unknown } };
+    };
+  }>;
+}
+
+/** Top pools for a token, highest reserve first. Page 1 only (10 pools). */
+export async function getTokenPools(address: string): Promise<PoolInfo[]> {
+  const body = await cgFetch<TokenPoolsResponse>(
+    `/onchain/networks/solana/tokens/${encodeURIComponent(address)}/pools?page=1`,
+  );
+  const rows = Array.isArray(body?.data) ? body.data : [];
+  const pools: PoolInfo[] = [];
+  for (const row of rows) {
+    const a = row?.attributes;
+    const addr = toStr(a?.address);
+    if (!addr) continue;
+    pools.push({
+      address: addr,
+      name: toStr(a?.name) ?? addr,
+      dexId: toStr(row?.relationships?.dex?.data?.id),
+      reserveUsd: toNum(a?.reserve_in_usd),
+      volume24hUsd: toNum(a?.volume_usd?.h24),
+      feePct: toNum(a?.pool_fee_percentage),
+      baseTokenPriceUsd: toNum(a?.base_token_price_usd),
+      poolCreatedAt: toStr(a?.pool_created_at),
+      sourceUrl: `https://www.geckoterminal.com/solana/pools/${addr}`,
+    });
+  }
+  // Highest reserve first; unreported reserves sort last.
+  pools.sort((x, y) => (y.reserveUsd ?? -1) - (x.reserveUsd ?? -1));
+  return pools;
+}
+
+/** One OHLCV candle. `t` is Unix epoch milliseconds; `volumeUsd` is the candle's traded volume. */
+export interface PoolCandle {
+  t: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volumeUsd: number;
+}
+
+interface PoolOhlcvResponse {
+  data?: {
+    attributes?: {
+      ohlcv_list?: Array<[number, number, number, number, number, number]>;
+    };
+  };
+}
+
+export type OhlcvTimeframe = "day" | "hour" | "minute";
+
+/**
+ * Per-pool OHLCV candles, oldest first. The API returns newest first
+ * with Unix-second timestamps and at most 1000 candles; `limit` is
+ * clamped to 1–1000. Malformed candles (non-finite values, negative
+ * volume, bad timestamp) are dropped, never repaired.
+ */
+export async function getPoolOhlcv(
+  poolAddress: string,
+  timeframe: OhlcvTimeframe,
+  opts: { aggregate?: number; limit?: number; beforeTimestamp?: number } = {},
+): Promise<PoolCandle[]> {
+  const aggregate = Math.max(1, Math.floor(opts.aggregate ?? 1));
+  const limit = Math.min(1000, Math.max(1, Math.floor(opts.limit ?? 30)));
+  const params = new URLSearchParams({
+    aggregate: String(aggregate),
+    limit: String(limit),
+    currency: "usd",
+  });
+  if (opts.beforeTimestamp !== undefined) {
+    params.set("before_timestamp", String(Math.floor(opts.beforeTimestamp)));
+  }
+  const body = await cgFetch<PoolOhlcvResponse>(
+    `/onchain/networks/solana/pools/${encodeURIComponent(poolAddress)}/ohlcv/${timeframe}?${params.toString()}`,
+  );
+  const list = Array.isArray(body?.data?.attributes?.ohlcv_list)
+    ? body.data.attributes.ohlcv_list
+    : [];
+  const candles: PoolCandle[] = [];
+  for (const row of list) {
+    if (!Array.isArray(row) || row.length < 6) continue;
+    const [ts, open, high, low, close, volumeUsd] = row;
+    if (
+      ![ts, open, high, low, close, volumeUsd].every(
+        (v) => typeof v === "number" && Number.isFinite(v),
+      )
+    ) {
+      continue;
+    }
+    if (ts <= 0 || volumeUsd < 0) continue;
+    candles.push({
+      t: ts * 1000, // API timestamps are Unix seconds.
+      open,
+      high,
+      low,
+      close,
+      volumeUsd,
+    });
+  }
+  // API returns newest first; detectors expect oldest first.
+  candles.sort((a, b) => a.t - b.t);
+  return candles;
+}
+
+/** Per-pool volume series with the pool's current snapshot figures. */
+export interface PoolVolumeSeries {
+  poolAddress: string;
+  dexId: string | null;
+  reserveUsd: number | null;
+  feePct: number | null;
+  points: SeriesPoint[];
+  firstT: number | null;
+  lastT: number | null;
+  fetchedAt: string;
+}
+
+/** Liquidity history is not exposed by the documented Onchain API. */
+export const POOL_LIQUIDITY_HISTORY_UNAVAILABLE =
+  "CoinGecko's documented Onchain API reports current per-pool reserves but no historical liquidity series, so no liquidity history is available for this token. Only the current reserve snapshot per pool is shown; the liquidity-trend and price–liquidity-divergence checks could not run.";
+
+export interface TokenPoolHistory {
+  tokenAddress: string;
+  /** Top pools by reserve (at most `maxPools`), with current snapshots. */
+  pools: PoolInfo[];
+  poolsFetchedAt: string;
+  volume: {
+    /** Token-level daily volume: per-pool volumes summed on common timestamps. */
+    aggregated: SeriesPoint[];
+    perPool: PoolVolumeSeries[];
+    poolsIncluded: number;
+    poolsTotal: number;
+    /** Timestamps dropped because not every pool reported that day. */
+    droppedTimestamps: number;
+    fetchedAt: string;
+  };
+  liquidity: {
+    available: false;
+    reason: string;
+    /** Current reserve snapshot per pool (the only liquidity history the API offers). */
+    currentReserves: Array<{
+      poolAddress: string;
+      reserveUsd: number | null;
+      fetchedAt: string;
+    }>;
+    fetchedAt: string;
+  };
+  fetchedAt: string;
+}
+
+/**
+ * Pool-level history for a token: top pools (current reserves, fees,
+ * DEX) plus real per-pool daily volume history from OHLCV candles.
+ * At most `maxPools` pools are queried for candles (default 5) to bound
+ * upstream calls; the rest still appear in `pools` with their current
+ * snapshot. OHLCV for a pool that fails is skipped, never zero-filled,
+ * and the pool is excluded from the aggregate (see `poolsIncluded`).
+ */
+export async function getTokenPoolHistory(
+  address: string,
+  days: number,
+  opts: { maxPools?: number } = {},
+): Promise<TokenPoolHistory> {
+  const fetchedAt = new Date().toISOString();
+  const safeDays = Math.min(365, Math.max(1, Math.floor(days)));
+  const maxPools = Math.min(10, Math.max(1, Math.floor(opts.maxPools ?? 5)));
+
+  const pools = await getTokenPools(address);
+  const candlePools = pools.slice(0, maxPools);
+
+  const perPool: PoolVolumeSeries[] = [];
+  await Promise.all(
+    candlePools.map(async (pool) => {
+      try {
+        const candles = await getPoolOhlcv(pool.address, "day", {
+          limit: safeDays,
+        });
+        const points: SeriesPoint[] = candles.map((c) => ({
+          t: c.t,
+          value: c.volumeUsd,
+        }));
+        perPool.push({
+          poolAddress: pool.address,
+          dexId: pool.dexId,
+          reserveUsd: pool.reserveUsd,
+          feePct: pool.feePct,
+          points,
+          firstT: points.length > 0 ? points[0].t : null,
+          lastT: points.length > 0 ? points[points.length - 1].t : null,
+          fetchedAt,
+        });
+      } catch {
+        // One pool's candles failing must not fail the whole history:
+        // the pool is excluded from the aggregate, never zero-filled.
+      }
+    }),
+  );
+  // Keep per-pool series in reserve order for a stable response.
+  perPool.sort(
+    (a, b) =>
+      pools.findIndex((p) => p.address === a.poolAddress) -
+      pools.findIndex((p) => p.address === b.poolAddress),
+  );
+
+  const aggregated = aggregatePoolVolumeSeries(perPool);
+
+  return {
+    tokenAddress: address,
+    pools,
+    poolsFetchedAt: fetchedAt,
+    volume: {
+      aggregated: aggregated.points,
+      perPool,
+      poolsIncluded: aggregated.poolsIncluded,
+      poolsTotal: aggregated.poolsTotal,
+      droppedTimestamps: aggregated.droppedTimestamps,
+      fetchedAt,
+    },
+    liquidity: {
+      available: false,
+      reason: POOL_LIQUIDITY_HISTORY_UNAVAILABLE,
+      currentReserves: pools.map((p) => ({
+        poolAddress: p.address,
+        reserveUsd: p.reserveUsd,
+        fetchedAt,
+      })),
+      fetchedAt,
+    },
+    fetchedAt,
+  };
+}
+

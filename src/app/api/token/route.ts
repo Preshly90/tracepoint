@@ -4,7 +4,13 @@
  * Resolve the input, then return the full token + market + on-chain
  * picture in one response. `token` is always present on a 200;
  * `market` / `onChain` are null when their source failed — see
- * `unavailable` for why. Nothing is ever fabricated.
+ * `unavailable` for why (structured: field, source, reason,
+ * retrievedAt, retryable). Nothing is ever fabricated.
+ *
+ * Reliability: per-client rate limiting (30/min), request coalescing
+ * for concurrent identical lookups, and a bounded cache (200 entries,
+ * 60s TTL). A cache hit returns the original `fetchedAt` — the
+ * retrieval time — so source timestamps are never rewritten.
  */
 
 import { NextResponse, type NextRequest } from "next/server";
@@ -15,12 +21,26 @@ import {
   getOnchainToken,
 } from "@/lib/coingecko";
 import { resolveToken } from "@/lib/resolve-token";
-import { getOnChainInfo } from "@/lib/solana";
+import { getOnChainInfo, SolanaError } from "@/lib/solana";
 import {
+  apiRateLimiter,
+  BoundedCache,
+  clientKey,
+  coalesce,
+  tooManyRequestsBody,
+} from "@/lib/rate-limit";
+import {
+  makeUnavailableField,
   toApiErrorBody,
   type TokenOverview,
   type UnavailableField,
 } from "@/lib/types";
+
+/** Successful overviews only; keyed by resolved mint address. */
+const tokenCache = new BoundedCache<TokenOverview>({
+  maxEntries: 200,
+  defaultTtlMs: 60_000,
+});
 
 export async function GET(req: NextRequest) {
   const query = req.nextUrl.searchParams.get("query")?.trim() ?? "";
@@ -37,6 +57,15 @@ export async function GET(req: NextRequest) {
     );
   }
 
+  const limit = apiRateLimiter.check(`token:${clientKey(req)}`);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: tooManyRequestsBody(limit.retryAfterSeconds ?? 60) },
+      { status: 429 },
+    );
+  }
+
+  // Resolve first (cheap, uncached): the cache key is the mint address.
   const resolved = await resolveToken(query);
   if (!resolved.ok) {
     return NextResponse.json(
@@ -46,26 +75,40 @@ export async function GET(req: NextRequest) {
   }
   const { address } = resolved.token;
 
+  const cacheKey = `token:${address}`;
+  const cached = tokenCache.get(cacheKey);
+  if (cached) {
+    // Original `fetchedAt` is preserved: it is the retrieval time.
+    return NextResponse.json(cached.value);
+  }
+
+  try {
+    const overview = await coalesce(cacheKey, () => buildOverview(address));
+    tokenCache.set(cacheKey, overview);
+    return NextResponse.json(overview);
+  } catch (err) {
+    const body = toApiErrorBody(err);
+    return NextResponse.json({ error: body }, { status: body.status });
+  }
+}
+
+/** Upstream fetch for one mint address. Throws on token-route failure. */
+async function buildOverview(address: string): Promise<TokenOverview> {
   let token;
   try {
     token = await getOnchainToken(address);
   } catch (err) {
     if (err instanceof CoinGeckoError && err.kind === "not-found") {
-      return NextResponse.json(
-        {
-          error: {
-            kind: "not-found",
-            message: "No token found on Solana for this address.",
-            status: 404,
-          },
-        },
-        { status: 404 },
+      throw new CoinGeckoError(
+        "not-found",
+        404,
+        "No token found on Solana for this address.",
       );
     }
-    const body = toApiErrorBody(err);
-    return NextResponse.json({ error: body }, { status: body.status });
+    throw err;
   }
 
+  const retrievedAt = new Date().toISOString();
   const unavailable: UnavailableField[] = [];
   const [marketRes, onChainRes] = await Promise.allSettled([
     token.coingeckoCoinId
@@ -80,28 +123,58 @@ export async function GET(req: NextRequest) {
   if (marketRes.status === "fulfilled") {
     market = marketRes.value;
   } else {
-    unavailable.push({
-      field: "market",
-      reason: token.coingeckoCoinId
-        ? `Market data unavailable: ${reasonOf(marketRes.reason)}`
-        : "This token has no linked CoinGecko coin, so market data (24h volume, price changes) is unavailable.",
-    });
+    unavailable.push(
+      makeUnavailableField(
+        "market",
+        "coingecko",
+        token.coingeckoCoinId
+          ? `Market data unavailable: ${reasonOf(marketRes.reason)}`
+          : "This token has no linked CoinGecko coin, so market data (24h volume, price changes) is unavailable.",
+        token.coingeckoCoinId !== null,
+        retrievedAt,
+      ),
+    );
   }
 
   let onChain: TokenOverview["onChain"] = null;
   if (onChainRes.status === "fulfilled") {
     onChain = onChainRes.value;
     if (onChain.topHoldersUnavailableReason) {
-      unavailable.push({
-        field: "topHolders",
-        reason: `Top-holder data unavailable: ${onChain.topHoldersUnavailableReason}`,
-      });
+      unavailable.push(
+        makeUnavailableField(
+          "topHolders",
+          "solana-rpc",
+          `Top-holder data unavailable: ${onChain.topHoldersUnavailableReason}`,
+          true,
+          retrievedAt,
+        ),
+      );
+    }
+    if (onChain.holderAttributionUnavailableReason) {
+      unavailable.push(
+        makeUnavailableField(
+          "topHolders",
+          "solana-rpc",
+          `Holder attribution unavailable: ${onChain.holderAttributionUnavailableReason} Holders are reported as raw token accounts.`,
+          true,
+          retrievedAt,
+        ),
+      );
     }
   } else {
-    unavailable.push({
-      field: "onChain",
-      reason: `On-chain data unavailable: ${reasonOf(onChainRes.reason)}`,
-    });
+    const retryable = !(
+      onChainRes.reason instanceof SolanaError &&
+      onChainRes.reason.kind === "not-found"
+    );
+    unavailable.push(
+      makeUnavailableField(
+        "onChain",
+        "solana-rpc",
+        `On-chain data unavailable: ${reasonOf(onChainRes.reason)}`,
+        retryable,
+        retrievedAt,
+      ),
+    );
   }
 
   const overview: TokenOverview = {
@@ -109,10 +182,10 @@ export async function GET(req: NextRequest) {
     market,
     onChain,
     unavailable,
-    fetchedAt: new Date().toISOString(),
+    fetchedAt: retrievedAt,
     attribution: COINGECKO_ATTRIBUTION,
   };
-  return NextResponse.json(overview);
+  return overview;
 }
 
 function reasonOf(err: unknown): string {

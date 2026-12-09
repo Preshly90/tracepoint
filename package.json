@@ -10,6 +10,7 @@
     "test": "tsx --test tests/proof.test.ts"
   },
   "dependencies": {
+    "@solana/spl-token": "^0.4.15",
     "@solana/wallet-adapter-base": "^0.9.28",
     "@solana/wallet-adapter-phantom": "^0.9.30",
     "@solana/wallet-adapter-react": "^0.15.40",

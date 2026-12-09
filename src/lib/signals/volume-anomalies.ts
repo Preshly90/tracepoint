@@ -15,9 +15,12 @@
  */
 import type { SignalInput, SignalResult } from "./types";
 import { fmtPct, fmtUsd, median } from "./util";
+import { validateSeries } from "../history";
 
 const SOURCE_URL = (token: SignalInput["token"]) =>
   token.sourceUrls["coingecko"] ?? token.sourceUrls["dexscreener"] ?? "";
+
+const DAY_MS = 86_400_000;
 
 export function detectVolumeAnomalies(input: SignalInput): SignalResult {
   const { token, series } = input;
@@ -34,8 +37,20 @@ export function detectVolumeAnomalies(input: SignalInput): SignalResult {
   }
 
   // Volume vs 7-day median (needs a daily volume series; last point is today).
-  const volSeries = series?.volume ?? [];
-  if (volSeries.length >= 8) {
+  // The series is validated first: a missing, sparse, stale or invalid
+  // series means the check reports that it could not run — never a
+  // finding from nothing. Only cleaned, aligned points are used.
+  const validation = validateSeries(series?.volume, {
+    minPoints: 8,
+    expectedIntervalMs: DAY_MS,
+    maxAgeMs: 2 * DAY_MS,
+    seriesLabel: "volume",
+    checkLabel: "volume-vs-7-day-median",
+  });
+  if (validation.status !== "ok") {
+    unavailable.push(validation.reason as string);
+  } else {
+    const volSeries = validation.points;
     // Median of the 7 days before today.
     const priorWeek = volSeries.slice(-8, -1).map((p) => p.value);
     const med = median(priorWeek);
@@ -84,10 +99,6 @@ export function detectVolumeAnomalies(input: SignalInput): SignalResult {
         });
       }
     }
-  } else if (series?.volume !== undefined) {
-    unavailable.push("The volume series had fewer than 8 daily points, so the volume-vs-7-day-median check could not run.");
-  } else {
-    unavailable.push("No daily volume history was available, so the volume-vs-7-day-median check could not run (only the 24h snapshot was checked).");
   }
 
   // Volume / market-cap ratio (snapshot check, always available when both exist).

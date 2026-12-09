@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import {
+  FINGERPRINT_COVERS,
+  FINGERPRINT_DOES_NOT_PROVE,
   buildAnchorTransaction,
   fingerprintMemo,
   isFingerprint,
@@ -48,9 +50,36 @@ interface VerifyApiResult {
   memoFound: boolean;
   match: boolean;
   onChainMemo: string | null;
+  network: "devnet" | "mainnet" | "unknown";
+  wrongNetwork: boolean;
+  recomputedMatch: boolean | null;
   detail: string;
   solscanUrl: string | null;
   error?: string;
+}
+
+/** One verification check, shown honestly: a check that did not run is
+ *  labelled "Not run", never shown as passed. */
+type CheckState = "pass" | "fail" | "not-run";
+
+function CheckRow({
+  label,
+  state,
+  note,
+}: {
+  label: string;
+  state: CheckState;
+  note: string;
+}) {
+  return (
+    <li className="flex flex-wrap items-center gap-2 text-sm">
+      <Chip tone={state === "pass" ? "ok" : state === "fail" ? "bad" : "neutral"}>
+        {state === "pass" ? "Passed" : state === "fail" ? "Failed" : "Not run"}
+      </Chip>
+      <span className="font-semibold text-mist-100">{label}</span>
+      <span className="text-mist-500">{note}</span>
+    </li>
+  );
 }
 
 function shortHash(hash: string) {
@@ -247,12 +276,30 @@ export function ProofPanel({ memo }: { memo: unknown | null }) {
         ) : (
           <p className="text-sm text-mist-500">Computing fingerprint…</p>
         )}
-        <p className="mt-4 text-[13px] leading-relaxed text-mist-500">
-          Anchoring a fingerprint proves that a particular fingerprint was
-          recorded on-chain. It does <strong className="text-mist-300">not</strong> prove
-          that every analytical conclusion in the memo is true — the memo&rsquo;s
-          claims stand or fall on their cited sources.
-        </p>
+        <div className="mt-4 text-[13px] leading-relaxed text-mist-500">
+          <p className="font-semibold text-mist-300">
+            What the fingerprint covers
+          </p>
+          <ul className="mt-1.5 list-disc pl-5">
+            {FINGERPRINT_COVERS.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+          <p className="mt-3 font-semibold text-mist-300">
+            What it does not prove
+          </p>
+          <ul className="mt-1.5 list-disc pl-5">
+            {FINGERPRINT_DOES_NOT_PROVE.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+          <p className="mt-3">
+            Anchoring a fingerprint proves that a particular fingerprint was
+            recorded on-chain. It does <strong className="text-mist-300">not</strong> prove
+            that every analytical conclusion in the memo is true — the memo&rsquo;s
+            claims stand or fall on their cited sources.
+          </p>
+        </div>
       </SectionCard>
 
       {/* ── Anchoring ── */}
@@ -415,23 +462,130 @@ export function ProofPanel({ memo }: { memo: unknown | null }) {
             className={`mt-4 rounded-xl border p-4 ${
               verifyResult.match
                 ? "border-signal-ok/40 bg-signal-ok/10"
-                : "border-signal-warn/40 bg-signal-warn/10"
+                : verifyResult.wrongNetwork
+                  ? "border-signal-bad/40 bg-signal-bad/10"
+                  : "border-signal-warn/40 bg-signal-warn/10"
             }`}
           >
             <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-mist-50">
               {verifyResult.match ? (
                 <Chip tone="ok">Match</Chip>
-              ) : (
+              ) : verifyResult.wrongNetwork ? (
+                <Chip tone="bad">Wrong network</Chip>
+              ) : verifyTx.trim() ? (
                 <Chip tone="warn">No match</Chip>
+              ) : (
+                <Chip tone="neutral">Not checked on-chain</Chip>
               )}
               <span>
-                Transaction {verifyResult.txFound ? "found" : "not found"}
-                {" · "}Memo {verifyResult.memoFound ? "found" : "not found"}
+                Network:{" "}
+                {verifyResult.network === "devnet"
+                  ? "Solana devnet"
+                  : verifyResult.network === "mainnet"
+                    ? "Solana mainnet"
+                    : "unknown"}
               </span>
             </p>
-            <p className="mt-2 text-sm leading-relaxed text-mist-300">
+            <ul className="mt-3 flex flex-col gap-2">
+              <CheckRow
+                label="Network"
+                state={
+                  verifyResult.network === "devnet"
+                    ? "pass"
+                    : verifyResult.network === "mainnet"
+                      ? "fail"
+                      : "not-run"
+                }
+                note={
+                  verifyResult.network === "devnet"
+                    ? "Solana devnet — the only cluster TRACEPOINT anchors on."
+                    : verifyResult.network === "mainnet"
+                      ? "Solana mainnet — TRACEPOINT anchors are devnet only."
+                      : "No transaction found on devnet or mainnet."
+                }
+              />
+              <CheckRow
+                label="Transaction"
+                state={
+                  !verifyTx.trim()
+                    ? "not-run"
+                    : verifyResult.txFound
+                      ? "pass"
+                      : "fail"
+                }
+                note={
+                  !verifyTx.trim()
+                    ? "No signature supplied, so nothing was looked up."
+                    : verifyResult.txFound
+                      ? "Found on devnet."
+                      : "Not found on devnet."
+                }
+              />
+              <CheckRow
+                label="Memo"
+                state={
+                  !verifyResult.txFound
+                    ? "not-run"
+                    : verifyResult.memoFound
+                      ? "pass"
+                      : "fail"
+                }
+                note={
+                  !verifyResult.txFound
+                    ? "No transaction to inspect."
+                    : verifyResult.memoFound
+                      ? "Memo instruction present in the transaction."
+                      : "No Memo instruction in this transaction."
+                }
+              />
+              <CheckRow
+                label="Fingerprint match"
+                state={
+                  !verifyResult.txFound || !verifyResult.memoFound
+                    ? "not-run"
+                    : verifyResult.match
+                      ? "pass"
+                      : "fail"
+                }
+                note={
+                  !verifyResult.txFound || !verifyResult.memoFound
+                    ? "Nothing on-chain to compare against."
+                    : verifyResult.match
+                      ? "On-chain memo equals the expected fingerprint."
+                      : "On-chain memo differs from the expected fingerprint."
+                }
+              />
+              <CheckRow
+                label="Memo recompute"
+                state={
+                  verifyResult.recomputedMatch === null
+                    ? "not-run"
+                    : verifyResult.recomputedMatch
+                      ? "pass"
+                      : "fail"
+                }
+                note={
+                  verifyResult.recomputedMatch === null
+                    ? "No memo JSON supplied, so this check did not run."
+                    : verifyResult.recomputedMatch
+                      ? "Supplied memo recomputes to the expected fingerprint."
+                      : "Supplied memo recomputes to a different fingerprint — the report was changed after anchoring."
+                }
+              />
+            </ul>
+            <p className="mt-3 text-sm leading-relaxed text-mist-300">
               {verifyResult.detail}
             </p>
+            {verifyTx.trim() ? (
+              <p className="mt-3">
+                <span className="text-xs font-semibold tracking-[0.14em] text-mist-500 uppercase">
+                  Transaction signature checked
+                </span>
+                <code className="mt-1 block font-mono text-[13px] break-all text-mist-100">
+                  {verifyTx.trim()}
+                </code>
+              </p>
+            ) : null}
             {verifyResult.onChainMemo ? (
               <p className="mt-3">
                 <span className="text-xs font-semibold tracking-[0.14em] text-mist-500 uppercase">

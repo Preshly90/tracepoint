@@ -18,9 +18,12 @@
  */
 import type { SignalInput, SignalResult } from "./types";
 import { fmtPct, fmtUsd, pctChange } from "./util";
+import { validateSeries } from "../history";
 
 const SOURCE_URL = (token: SignalInput["token"]) =>
   token.sourceUrls["coingecko"] ?? token.sourceUrls["dexscreener"] ?? "";
+
+const DAY_MS = 86_400_000;
 
 export function detectPriceLiquidityDivergence(input: SignalInput): SignalResult {
   const { token, series } = input;
@@ -28,15 +31,22 @@ export function detectPriceLiquidityDivergence(input: SignalInput): SignalResult
   const unavailable: string[] = [];
   const sourceUrl = SOURCE_URL(token);
 
-  const liqSeries = series?.liquidity ?? [];
-  if (liqSeries.length < 2) {
-    unavailable.push(
-      liqSeries.length === 0
-        ? "No liquidity history was available, so the price–liquidity divergence check could not run."
-        : "The liquidity series had fewer than 2 points, so the price–liquidity divergence check could not run.",
-    );
+  // The liquidity series is validated first: a missing, sparse, stale
+  // or invalid series means the check reports that it could not run —
+  // never a finding from nothing. Only cleaned, aligned points are used.
+  const validation = validateSeries(series?.liquidity, {
+    minPoints: 2,
+    expectedIntervalMs: DAY_MS,
+    maxAgeMs: 2 * DAY_MS,
+    seriesLabel: "liquidity",
+    checkLabel: "price–liquidity divergence",
+  });
+  if (validation.status !== "ok") {
+    unavailable.push(validation.reason as string);
     return { findings, unavailable };
   }
+
+  const liqSeries = validation.points;
 
   const liqFirst = liqSeries[0].value;
   const liqLast = liqSeries[liqSeries.length - 1].value;

@@ -135,7 +135,12 @@ export interface ChartPoint {
 
 /** One top holder, from Solana `getTokenLargestAccounts`. */
 export interface HolderInfo {
-  /** Owner wallet address (base58). */
+  /**
+   * Owner wallet address when the token-account owner could be
+   * resolved, otherwise the token account address itself (see
+   * `attribution`). Never assume this is a wallet without checking
+   * `attribution`.
+   */
   address: string;
   /** Raw token amount (base units, as a string). */
   amount: string;
@@ -143,6 +148,57 @@ export interface HolderInfo {
   uiAmount: number | null;
   /** Share of total supply, percent (0–100). Null when supply unknown. */
   sharePercent: number | null;
+  /**
+   * Token account addresses aggregated into this entry. Present when
+   * the entry is an owner aggregation (one owner, several accounts).
+   */
+  tokenAccounts?: string[];
+  /**
+   * "owner" when `address` is the resolved beneficial-owner wallet;
+   * "unattributed" when the owner could not be resolved and `address`
+   * is a raw token account. Absent on legacy payloads — treat those
+   * as unattributed, never as verified owners.
+   */
+  attribution?: "owner" | "unattributed";
+}
+
+/** One raw largest token account, before owner aggregation. */
+export interface TokenAccountInfo {
+  /** Token account address. */
+  address: string;
+  /** Owner wallet address when resolved, null when it could not be. */
+  owner: string | null;
+  /** Raw token amount (base units, as a string). */
+  amount: string;
+  /** Human-readable amount (divided by decimals). */
+  uiAmount: number | null;
+  /** Share of total supply, percent (0–100). Null when supply unknown. */
+  sharePercent: number | null;
+}
+
+/**
+ * Explicit mint/freeze authority state. A failed or missing RPC read
+ * is `unknown` — never `revoked`. Only a verified null authority
+ * (the mint account's option field is 0) is `revoked`.
+ */
+export type AuthorityState =
+  | { status: "active"; address: string }
+  | { status: "revoked" }
+  | { status: "unknown"; reason: string };
+
+/** Verified-active authority. */
+export function activeAuthority(address: string): AuthorityState {
+  return { status: "active", address };
+}
+
+/** Verified-revoked authority (the mint account stores a null authority). */
+export function revokedAuthority(): AuthorityState {
+  return { status: "revoked" };
+}
+
+/** Authority state could not be verified (RPC failed / not fetched / malformed). */
+export function unknownAuthority(reason: string): AuthorityState {
+  return { status: "unknown", reason };
 }
 
 /**
@@ -155,27 +211,74 @@ export interface OnChainInfo {
   supply: string | null;
   supplyUiAmount: number | null;
   decimals: number | null;
-  /** Mint authority address, or null when the mint authority is revoked. */
+  /**
+   * DERIVED legacy field: the authority address when the authority is
+   * verified active, otherwise null. Null here does NOT mean revoked —
+   * it also covers `unknown`. Always read `mintAuthorityState` /
+   * `freezeAuthorityState` for the real state; this field exists only
+   * so older readers keep compiling.
+   */
   mintAuthority: string | null;
-  /** Freeze authority address, or null when the freeze authority is revoked. */
+  /** Same derived-field warning as `mintAuthority`. */
   freezeAuthority: string | null;
+  /** Authoritative mint-authority state: active, revoked, or unknown. */
+  mintAuthorityState: AuthorityState;
+  /** Authoritative freeze-authority state: active, revoked, or unknown. */
+  freezeAuthorityState: AuthorityState;
   isInitialized: boolean | null;
+  /**
+   * Top holders aggregated by beneficial owner where the owner could
+   * be resolved. Entries whose owner could not be resolved stay as
+   * individual token accounts with `attribution: "unattributed"`.
+   */
   topHolders: HolderInfo[];
-  /** Combined share of the top holders, percent. Null when uncomputable. */
+  /** Raw largest token accounts, unaggregated. */
+  topTokenAccounts: TokenAccountInfo[];
+  /** Combined share of the top holders (owner-aggregated), percent. Null when uncomputable. */
   topHoldersSharePercent: number | null;
+  /** Combined share of the raw top token accounts, percent. Null when uncomputable. */
+  topTokenAccountsSharePercent: number | null;
   /**
    * Why the top-holder list is empty, when it could not be fetched
    * (e.g. the public RPC rate-limited `getTokenLargestAccounts`).
    * Null when holders were fetched successfully.
    */
   topHoldersUnavailableReason: string | null;
+  /**
+   * Why token-account owners could not be resolved, when holder
+   * attribution fell back to raw token accounts. Null when owners
+   * were resolved (or there were no holders to resolve).
+   */
+  holderAttributionUnavailableReason: string | null;
   source: SourceRef;
 }
 
-/** One field that could not be filled, with the honest reason. */
+/**
+ * One field that could not be filled, with the honest reason — kept
+ * end to end, never flattened to a bare string. `retrievedAt` is the
+ * time TRACEPOINT attempted the retrieval; `retryable` says whether
+ * retrying later could plausibly succeed (false for "no linked
+ * CoinGecko coin" / "account does not exist").
+ */
 export interface UnavailableField {
   field: string;
+  /** Which upstream was asked, e.g. "solana-rpc" | "coingecko" | "token-route". */
+  source: string;
   reason: string;
+  /** ISO timestamp of the retrieval attempt. */
+  retrievedAt: string;
+  retryable: boolean;
+}
+
+/** Build an UnavailableField, stamping the retrieval time. */
+export function makeUnavailableField(
+  field: string,
+  source: string,
+  reason: string,
+  retryable: boolean,
+  retrievedAt: string = new Date().toISOString(),
+): UnavailableField {
+  return { field, source, reason, retrievedAt, retryable };
 }
 
 /**

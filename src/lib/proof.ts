@@ -7,9 +7,11 @@
  * is defined as follows:
  *
  *   1. The memo is a JSON value (normally an object) with the fields below.
- *      The recommended shape for a due-diligence memo is:
+ *      The recommended shape for a due-diligence memo is the `Memo` type
+ *      built by src/lib/memo.ts:
  *        {
- *          "version": 1,
+ *          "version": 1,                          // report version
+ *          "methodologyVersion": "1.0.0",         // signal-engine version
  *          "token": "<Solana mint address, base58>",
  *          "ticker": "<ticker string, or null when unknown>",
  *          "generatedAt": "<ISO 8601 UTC timestamp, e.g. 2026-12-08T05:30:00.000Z>",
@@ -25,6 +27,10 @@
  *              "capturedAt": "<ISO 8601 UTC timestamp>" }
  *          ]
  *        }
+ *      The fingerprint covers the whole object: report version,
+ *      methodology version, generation time, data-source timestamps
+ *      (each evidence entry's `capturedAt`), evidence references,
+ *      verdict, findings and sections. See FINGERPRINT_COVERS below.
  *      Extra fields are allowed and are included in the fingerprint; the
  *      fingerprint is computed over whatever object is passed in, so the
  *      memo builder MUST NOT add, drop or mutate any field between
@@ -35,6 +41,8 @@
  *      preserved. `undefined`, functions and symbols are dropped from
  *      objects (and become `null` inside arrays), exactly like
  *      JSON.stringify. Non-finite numbers become `null`, like JSON.stringify.
+ *      Values with a `toJSON` method (e.g. Date) are serialised through it
+ *      first, also like JSON.stringify.
  *   3. Serialise the canonicalised value with JSON.stringify — no
  *      whitespace, no trailing newline — and encode the result as UTF-8.
  *   4. Fingerprint = SHA-256 of those UTF-8 bytes, rendered as lowercase hex
@@ -75,6 +83,32 @@ export const MEMO_PROGRAM_ID = new PublicKey(
 /** Devnet RPC endpoint used by every proof-layer call. Never mainnet. */
 export const DEVNET_RPC_URL = clusterApiUrl("devnet");
 
+/** Mainnet RPC endpoint. Read-only: used ONLY to tell a mainnet signature
+ *  apart from a mistyped or unconfirmed one during verification. TRACEPOINT
+ *  never anchors on mainnet and never spends real funds. */
+export const MAINNET_RPC_URL = clusterApiUrl("mainnet-beta");
+
+/** What the fingerprint covers — rendered in the Proof panel (see
+ *  src/components/ProofPanel.tsx). The fingerprint is SHA-256 of the
+ *  memo's canonical form, so every field below is bound into it: change
+ *  any one of them and the fingerprint changes. */
+export const FINGERPRINT_COVERS: string[] = [
+  "Report version — the memo's version field",
+  "Generation time — when this memo was built",
+  "Data-source timestamps — when each source was captured",
+  "Methodology version — which signal-engine version produced the findings",
+  "Evidence references — the sources each figure links back to",
+  "Verdict, findings and sections — the analysis itself",
+];
+
+/** What the fingerprint does NOT prove. The on-chain record proves only
+ *  that a particular fingerprint was anchored at a particular time. */
+export const FINGERPRINT_DOES_NOT_PROVE: string[] = [
+  "That any analytical conclusion in the memo is true",
+  "That the underlying data was accurate or complete",
+  "That the token is safe, legitimate or a good decision",
+];
+
 /** Solscan base for devnet transaction links. */
 export const SOLSCAN_DEVNET_TX_BASE =
   "https://solscan.io/tx/";
@@ -97,9 +131,19 @@ export function isFingerprint(value: string): boolean {
  * Recursively canonicalise a JSON value: object keys sorted lexicographically,
  * arrays in order, `undefined`/function/symbol dropped from objects (null in
  * arrays), non-finite numbers as null — mirroring JSON.stringify semantics.
+ * Values with a `toJSON` method (e.g. Date) are serialised through it first,
+ * also like JSON.stringify; without this a Date would canonicalise to `{}`.
  */
 export function canonicalise(value: unknown): unknown {
   if (value === null) return null;
+  if (
+    typeof value === "object" &&
+    typeof (value as { toJSON?: unknown }).toJSON === "function"
+  ) {
+    return canonicalise(
+      (value as { toJSON: () => unknown }).toJSON(),
+    );
+  }
   if (Array.isArray(value)) {
     return value.map((item) =>
       item === undefined || typeof item === "function" || typeof item === "symbol"
@@ -210,7 +254,78 @@ export function devnetConnection(): Connection {
   return new Connection(DEVNET_RPC_URL, "confirmed");
 }
 
+/**
+ * Mainnet connection helper, read-only. Used ONLY by the verify route to
+ * distinguish "signature not found anywhere" from "signature exists on
+ * mainnet — wrong network". Never used for anchoring.
+ */
+export function mainnetConnection(): Connection {
+  return new Connection(MAINNET_RPC_URL, "confirmed");
+}
+
 // ── Memo extraction from a fetched transaction ──────────────────────────
+
+/**
+ * Decode one RPC-provided instruction-data value to raw bytes.
+ *
+ * The RPC returns instruction data in more than one shape, depending on
+ * the transaction version and the response encoding:
+ *   - base58 string — legacy `Message.instructions` and `jsonParsed`
+ *     versioned instructions (the common case from `getTransaction`);
+ *   - byte array — `Uint8Array` (web3.js-parsed versioned messages) or a
+ *     plain JSON number array (raw JSON-RPC responses);
+ *   - base64 string — `getTransaction` with `encoding: "base64"`.
+ * Returns `null` when the value cannot be decoded as any of these, so a
+ * single malformed instruction never fails the whole verification — the
+ * caller skips it and the log-line fallback still gets a chance.
+ */
+export function decodeInstructionData(
+  data: string | Uint8Array | number[] | unknown,
+): Uint8Array | null {
+  if (data instanceof Uint8Array) return data;
+  if (Array.isArray(data)) {
+    if (data.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      return Uint8Array.from(data as number[]);
+    }
+    return null;
+  }
+  if (typeof data === "string") {
+    if (data.length === 0) return null;
+    try {
+      return bs58.decode(data);
+    } catch {
+      // Not valid base58 — try base64, accepting it only when it
+      // round-trips, so a corrupt base58 string is not silently
+      // reinterpreted as different bytes.
+      try {
+        const bytes = Buffer.from(data, "base64");
+        if (bytes.length === 0) return null;
+        const roundTrip = bytes.toString("base64").replace(/=+$/, "");
+        if (roundTrip === data.replace(/=+$/, "")) return bytes;
+      } catch {
+        // Fall through to null below.
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * True when an account-key value identifies the Memo program. web3.js
+ * returns `PublicKey` objects; raw JSON-RPC responses return base58
+ * strings — both must be recognised, or a raw versioned transaction
+ * would never match its memo instruction.
+ */
+export function isMemoProgramId(
+  programId: PublicKey | string | undefined | null,
+): boolean {
+  if (!programId) return false;
+  if (typeof programId === "string") {
+    return programId === MEMO_PROGRAM_ID.toBase58();
+  }
+  return programId.equals(MEMO_PROGRAM_ID);
+}
 
 type FetchedTransaction = TransactionResponse | VersionedTransactionResponse;
 
@@ -218,54 +333,57 @@ type FetchedTransaction = TransactionResponse | VersionedTransactionResponse;
  * Minimal structural view of a fetched transaction message. web3.js 1.99's
  * legacy `Message` also exposes `compiledInstructions`/`staticAccountKeys`
  * getters, so those cannot discriminate — but only legacy messages carry
- * an `instructions` array (base58 data), which is the reliable check.
+ * a non-empty `instructions` array, which is the reliable check.
+ * Raw JSON-RPC responses differ again: account keys are base58 strings
+ * and instruction data is a base58 string (or a JSON number array).
  */
 interface FetchedMessageShape {
-  accountKeys?: PublicKey[];
+  accountKeys?: Array<PublicKey | string>;
   instructions?: Array<{
     programIdIndex: number;
-    data: string | Uint8Array;
+    data: string | Uint8Array | number[];
   }>;
-  staticAccountKeys?: PublicKey[];
+  staticAccountKeys?: Array<PublicKey | string>;
   compiledInstructions?: Array<{
     programIdIndex: number;
-    data: Uint8Array;
+    data: string | Uint8Array | number[];
   }>;
 }
 
 /**
  * Extract every Memo-program payload from a fetched transaction, in
  * instruction order. Returns [] when the transaction carries no memo.
- * Handles both legacy and versioned transaction messages, and falls back
- * to parsing the Memo program's log lines when instruction data is not
- * directly readable.
+ * Handles legacy and versioned (v0) transaction messages, base58-string
+ * and byte-array instruction data, and web3.js-parsed as well as raw
+ * JSON-RPC message shapes. Falls back to parsing the Memo program's log
+ * lines when instruction data is not directly readable.
  */
 export function extractMemos(tx: FetchedTransaction | null | undefined): string[] {
   if (!tx) return [];
   const message = tx.transaction.message as unknown as FetchedMessageShape;
   const memos: string[] = [];
 
-  if (message.instructions) {
-    // Legacy message: instruction data is a base58 string.
+  const instructions = message.instructions;
+  const compiled = message.compiledInstructions;
+  if (instructions && instructions.length > 0) {
+    // Legacy message (or a raw JSON-RPC versioned message, which also
+    // carries `instructions`): instruction data is a base58 string or a
+    // byte array — never assume it is already bytes.
     const keys = message.accountKeys ?? [];
-    for (const ix of message.instructions) {
-      const programId = keys[ix.programIdIndex];
-      if (programId && programId.equals(MEMO_PROGRAM_ID)) {
-        const raw =
-          typeof ix.data === "string"
-            ? bs58.decode(ix.data)
-            : Buffer.from(ix.data);
-        memos.push(new TextDecoder().decode(raw));
-      }
+    for (const ix of instructions) {
+      if (!isMemoProgramId(keys[ix.programIdIndex])) continue;
+      const raw = decodeInstructionData(ix.data);
+      if (raw !== null) memos.push(new TextDecoder().decode(raw));
     }
-  } else if (message.compiledInstructions) {
-    // Versioned message: instruction data is raw bytes.
-    const keys = message.staticAccountKeys ?? [];
-    for (const ix of message.compiledInstructions) {
-      const programId = keys[ix.programIdIndex];
-      if (programId && programId.equals(MEMO_PROGRAM_ID)) {
-        memos.push(new TextDecoder().decode(ix.data));
-      }
+  } else if (compiled && compiled.length > 0) {
+    // Versioned message: web3.js gives raw bytes, raw JSON-RPC gives a
+    // base58 string — decode either way (previously this branch assumed
+    // bytes and threw on a base58 string).
+    const keys = message.staticAccountKeys ?? message.accountKeys ?? [];
+    for (const ix of compiled) {
+      if (!isMemoProgramId(keys[ix.programIdIndex])) continue;
+      const raw = decodeInstructionData(ix.data);
+      if (raw !== null) memos.push(new TextDecoder().decode(raw));
     }
   }
 
@@ -304,6 +422,16 @@ export interface VerifyResult {
   match: boolean;
   /** The memo text actually found on-chain (null when none). */
   onChainMemo: string | null;
+  /** Which cluster the checked transaction was found on. `unknown` when
+   *  it was found on neither devnet nor mainnet. */
+  network: "devnet" | "mainnet" | "unknown";
+  /** True when the signature exists on mainnet: TRACEPOINT anchors are
+   *  devnet only, so a mainnet transaction is never a valid anchor. */
+  wrongNetwork: boolean;
+  /** Whether a supplied memo object recomputes to the expected
+   *  fingerprint. Null when no memo was supplied — the check did not run,
+   *  so the UI must not show it as passed. */
+  recomputedMatch: boolean | null;
   /** Human-readable explanation of the outcome. */
   detail: string;
 }
@@ -312,13 +440,24 @@ export interface VerifyResult {
  * Verify a fingerprint against a devnet transaction: fetch the transaction,
  * extract its memo, compare. Optionally recompute the fingerprint from a
  * supplied memo object and compare that too. Pure logic — the API route
- * supplies the fetched transaction.
+ * supplies the fetched transactions.
+ *
+ * `mainnetTx` is the same signature looked up on mainnet (the route does
+ * this only when the devnet lookup comes back empty). A signature that
+ * exists on mainnet is a wrong-network result, not a pass and not a plain
+ * "not found": the anchor is devnet only, so a mainnet transaction can
+ * never anchor a TRACEPOINT memo.
  */
 export function verifyAgainstTransaction(
   tx: FetchedTransaction | null | undefined,
   expectedFingerprint: string,
   recomputedFingerprint?: string | null,
+  mainnetTx?: FetchedTransaction | null | undefined,
 ): VerifyResult {
+  const recomputedMatch =
+    recomputedFingerprint == null
+      ? null
+      : recomputedFingerprint === expectedFingerprint;
   if (!isFingerprint(expectedFingerprint)) {
     return {
       fingerprint: expectedFingerprint || null,
@@ -326,19 +465,41 @@ export function verifyAgainstTransaction(
       memoFound: false,
       match: false,
       onChainMemo: null,
+      network: tx != null ? "devnet" : "unknown",
+      wrongNetwork: false,
+      recomputedMatch,
       detail:
         "The expected value is not a valid fingerprint (64 lowercase hex characters).",
     };
   }
   if (!tx) {
+    if (mainnetTx) {
+      // Wrong network: the signature is real, but on the wrong cluster.
+      const mainnetMemo = extractMemo(mainnetTx);
+      return {
+        fingerprint: expectedFingerprint,
+        txFound: false,
+        memoFound: mainnetMemo !== null,
+        match: false,
+        onChainMemo: mainnetMemo,
+        network: "mainnet",
+        wrongNetwork: true,
+        recomputedMatch,
+        detail:
+          "Wrong network: this transaction exists on Solana mainnet, not devnet. TRACEPOINT anchors are devnet only, so a mainnet transaction can never verify a memo — check the signature or anchor on devnet instead.",
+      };
+    }
     return {
       fingerprint: expectedFingerprint,
       txFound: false,
       memoFound: false,
       match: false,
       onChainMemo: null,
+      network: "unknown",
+      wrongNetwork: false,
+      recomputedMatch,
       detail:
-        "Transaction not found on Solana devnet. Check the signature — it may be mistyped, from another cluster, or not yet confirmed.",
+        "Transaction not found on Solana devnet (and not on mainnet either). Check the signature — it may be mistyped, from another cluster, or not yet confirmed.",
     };
   }
   const onChainMemo = extractMemo(tx);
@@ -349,22 +510,24 @@ export function verifyAgainstTransaction(
       memoFound: false,
       match: false,
       onChainMemo: null,
+      network: "devnet",
+      wrongNetwork: false,
+      recomputedMatch,
       detail:
         "Transaction found on devnet, but it carries no Memo instruction — it cannot be a TRACEPOINT anchor.",
     };
   }
   const match = onChainMemo === expectedFingerprint;
-  const recomputedMatches =
-    recomputedFingerprint == null
-      ? null
-      : recomputedFingerprint === expectedFingerprint;
   let detail: string;
-  if (match && recomputedMatches === false) {
+  if (match && recomputedMatch === false) {
     detail =
       "The on-chain memo matches the supplied fingerprint, but the memo object provided recomputes to a different fingerprint — the memo shown is not the memo that was anchored.";
   } else if (match) {
     detail =
       "Match: the fingerprint recorded in this devnet transaction is identical to the expected fingerprint. This proves that fingerprint was recorded on-chain — it does not prove that every analytical conclusion in the memo is true.";
+  } else if (recomputedMatch === false) {
+    detail =
+      "Mismatch: the memo object provided recomputes to a different fingerprint than the one expected, and neither matches the memo in this transaction. The report has been changed since it was anchored — the tampered report does not verify.";
   } else {
     detail =
       "Mismatch: the memo in this transaction is not the expected fingerprint. The transaction is a real devnet transaction, but it does not anchor this memo.";
@@ -375,6 +538,9 @@ export function verifyAgainstTransaction(
     memoFound: true,
     match,
     onChainMemo,
+    network: "devnet",
+    wrongNetwork: false,
+    recomputedMatch,
     detail,
   };
 }

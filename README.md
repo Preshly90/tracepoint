@@ -7,7 +7,7 @@ memo: live market data, holder and liquidity signals, and evidence you can
 verify — instead of vibes from a timeline.
 
 Built for the **Long Tail Hackathon** (Superteam Earn × CoinGecko) —
-**AI Agents track**. Submissions close **15 Dec 2026, 23:59 UTC**.
+**Analytics, Data & Media track**. Submissions close **15 Dec 2026, 23:59 UTC**.
 
 ## Current status — all 4 milestones done ✅
 

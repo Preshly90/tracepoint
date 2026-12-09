@@ -2,14 +2,21 @@
 
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
+import type { TokenCandidate } from "@/lib/resolve-token";
+import { CandidatePicker } from "./ClassificationBanner";
 
 const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 /**
  * Token search — the single entry point into an investigation.
  * Accepts a Solana mint address (base58, 32–44 chars) or a ticker symbol.
- * Shell only: it validates the shape and routes to /investigate?q=…
- * No data is fetched here — the data layer lands in Milestone 2.
+ *
+ * - An address routes straight to /investigate?q=… (the investigate
+ *   page classifies it first, via /api/classify).
+ * - A ticker is pre-resolved through /api/token: an unambiguous ticker
+ *   routes as before, but an ambiguous one shows the candidate list
+ *   here and requires the user to choose — TRACEPOINT never silently
+ *   picks one token when several match.
  */
 export function TokenSearch({
   defaultValue = "",
@@ -23,8 +30,13 @@ export function TokenSearch({
   const router = useRouter();
   const [value, setValue] = useState(defaultValue);
   const [error, setError] = useState<string | null>(null);
+  const [candidates, setCandidates] = useState<TokenCandidate[] | null>(
+    null,
+  );
+  const [candidateQuery, setCandidateQuery] = useState("");
+  const [resolving, setResolving] = useState(false);
 
-  function onSubmit(e: FormEvent) {
+  async function onSubmit(e: FormEvent) {
     e.preventDefault();
     const query = value.trim();
     if (query.length < 2) {
@@ -44,7 +56,45 @@ export function TokenSearch({
       return;
     }
     setError(null);
-    router.push(`/investigate?q=${encodeURIComponent(query)}`);
+    setCandidates(null);
+    // Addresses need no pre-resolution: the investigate page
+    // classifies them first.
+    if (BASE58_RE.test(query)) {
+      router.push(`/investigate?q=${encodeURIComponent(query)}`);
+      return;
+    }
+    // Ticker: resolve first so an ambiguous ticker asks the user to
+    // choose instead of silently picking a token.
+    setResolving(true);
+    try {
+      const res = await fetch(`/api/token?query=${encodeURIComponent(query)}`);
+      const body = (await res.json()) as {
+        error?: { message?: string; candidates?: TokenCandidate[] };
+      };
+      if (res.ok) {
+        router.push(`/investigate?q=${encodeURIComponent(query)}`);
+        return;
+      }
+      if (
+        Array.isArray(body.error?.candidates) &&
+        body.error.candidates.length > 0
+      ) {
+        setCandidates(body.error.candidates);
+        setCandidateQuery(query);
+        return;
+      }
+      setError(
+        typeof body.error?.message === "string" && body.error.message
+          ? body.error.message
+          : "That token could not be resolved. Check the ticker and try again.",
+      );
+    } catch {
+      // Resolution itself failed — route anyway and let the workspace
+      // surface the failure.
+      router.push(`/investigate?q=${encodeURIComponent(query)}`);
+    } finally {
+      setResolving(false);
+    }
   }
 
   return (
@@ -79,6 +129,7 @@ export function TokenSearch({
             onChange={(e) => {
               setValue(e.target.value);
               if (error) setError(null);
+              if (candidates) setCandidates(null);
             }}
             placeholder="e.g. So11111111111111111111111111111111111111112 or SOL"
             aria-describedby={error ? `${id}-error` : `${id}-hint`}
@@ -88,9 +139,10 @@ export function TokenSearch({
         </div>
         <button
           type="submit"
-          className="inline-flex h-14 min-h-14 shrink-0 items-center justify-center gap-2 rounded-xl bg-accent-500 px-6 text-[15px] font-semibold text-ink-950 transition-colors hover:bg-accent-400 active:bg-accent-600"
+          disabled={resolving}
+          className="inline-flex h-14 min-h-14 shrink-0 items-center justify-center gap-2 rounded-xl bg-accent-500 px-6 text-[15px] font-semibold text-ink-950 transition-colors hover:bg-accent-400 active:bg-accent-600 disabled:opacity-60"
         >
-          Investigate
+          {resolving ? "Resolving…" : "Investigate"}
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M2 8h11M9 3.5L13.5 8 9 12.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
@@ -103,9 +155,15 @@ export function TokenSearch({
       ) : (
         <p id={`${id}-hint`} className="mt-2 text-sm text-mist-500">
           Paste a Solana mint address for an exact match, or a ticker to search.
-          Nothing is fetched until you investigate.
+          A ticker is resolved before you investigate — if several tokens
+          match, you choose which one.
         </p>
       )}
+      {candidates ? (
+        <div className="mt-4">
+          <CandidatePicker query={candidateQuery} candidates={candidates} />
+        </div>
+      ) : null}
     </form>
   );
 }

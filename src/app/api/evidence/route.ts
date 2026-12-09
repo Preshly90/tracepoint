@@ -3,7 +3,14 @@
  *
  * Every figure behind a token, each with its source URL and label, for
  * the evidence panel. Figures that could not be obtained are listed in
- * `unavailable` — never shown as zero or a guess.
+ * `unavailable` — structured (field, source, reason, retrievedAt,
+ * retryable) — never shown as zero or a guess.
+ *
+ * Authority figures use explicit states: an unverified authority is
+ * shown as "Unknown", never as "Revoked". Reliability: per-client rate
+ * limiting (30/min), request coalescing for concurrent identical
+ * lookups, and a bounded cache (200 entries, 60s TTL). A cache hit
+ * returns the original `fetchedAt` — the retrieval time.
  */
 
 import { NextResponse, type NextRequest } from "next/server";
@@ -17,12 +24,26 @@ import {
 } from "@/lib/coingecko";
 import { getOnChainInfo, solscanTokenSource } from "@/lib/solana";
 import {
+  apiRateLimiter,
+  BoundedCache,
+  clientKey,
+  coalesce,
+  tooManyRequestsBody,
+} from "@/lib/rate-limit";
+import {
+  makeUnavailableField,
   toApiErrorBody,
   type EvidenceItem,
   type EvidenceResponse,
   type UnavailableField,
 } from "@/lib/types";
 import { isBase58Address } from "@/lib/solana";
+
+/** Successful evidence responses only; keyed by mint address. */
+const evidenceCache = new BoundedCache<EvidenceResponse>({
+  maxEntries: 200,
+  defaultTtlMs: 60_000,
+});
 
 function usd(n: number | null): string {
   if (n === null) return "Unavailable";
@@ -71,9 +92,25 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  let token;
+  const limit = apiRateLimiter.check(`evidence:${clientKey(req)}`);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: tooManyRequestsBody(limit.retryAfterSeconds ?? 60) },
+      { status: 429 },
+    );
+  }
+
+  const cacheKey = `evidence:${address}`;
+  const cached = evidenceCache.get(cacheKey);
+  if (cached) {
+    // Original `fetchedAt` is preserved: it is the retrieval time.
+    return NextResponse.json(cached.value);
+  }
+
   try {
-    token = await getOnchainToken(address);
+    const body = await coalesce(cacheKey, () => buildEvidence(address));
+    evidenceCache.set(cacheKey, body);
+    return NextResponse.json(body);
   } catch (err) {
     if (err instanceof CoinGeckoError && err.kind === "not-found") {
       return NextResponse.json(
@@ -90,6 +127,12 @@ export async function GET(req: NextRequest) {
     const body = toApiErrorBody(err);
     return NextResponse.json({ error: body }, { status: body.status });
   }
+}
+
+/** Upstream fetch for one mint address. */
+async function buildEvidence(address: string): Promise<EvidenceResponse> {
+  const token = await getOnchainToken(address);
+  const retrievedAt = new Date().toISOString();
 
   const unavailable: UnavailableField[] = [];
   const [marketRes, onChainRes] = await Promise.allSettled([
@@ -198,22 +241,43 @@ export async function GET(req: NextRequest) {
       source: src,
     });
   } else {
-    unavailable.push({
-      field: "market",
-      reason: token.coingeckoCoinId
-        ? "Market data unavailable from CoinGecko."
-        : "This token has no linked CoinGecko coin, so market data is unavailable.",
-    });
+    unavailable.push(
+      makeUnavailableField(
+        "market",
+        "coingecko",
+        token.coingeckoCoinId
+          ? "Market data unavailable from CoinGecko."
+          : "This token has no linked CoinGecko coin, so market data is unavailable.",
+        token.coingeckoCoinId !== null,
+        retrievedAt,
+      ),
+    );
   }
 
   if (onChainRes.status === "fulfilled") {
     const o = onChainRes.value;
     const src = solscanTokenSource(address);
     if (o.topHoldersUnavailableReason) {
-      unavailable.push({
-        field: "topHolders",
-        reason: `Top-holder data unavailable: ${o.topHoldersUnavailableReason}`,
-      });
+      unavailable.push(
+        makeUnavailableField(
+          "topHolders",
+          "solana-rpc",
+          `Top-holder data unavailable: ${o.topHoldersUnavailableReason}`,
+          true,
+          retrievedAt,
+        ),
+      );
+    }
+    if (o.holderAttributionUnavailableReason) {
+      unavailable.push(
+        makeUnavailableField(
+          "topHolders",
+          "solana-rpc",
+          `Holder attribution unavailable: ${o.holderAttributionUnavailableReason} Holders are reported as raw token accounts.`,
+          true,
+          retrievedAt,
+        ),
+      );
     }
     items.push({
       label: "On-chain supply",
@@ -224,35 +288,55 @@ export async function GET(req: NextRequest) {
           : `${num(o.supplyUiAmount)} ${token.symbol}`,
       source: src,
     });
+    // Authority states are explicit: unknown is "Unknown", never "Revoked".
+    const mintState = o.mintAuthorityState;
     items.push({
       label: "Mint authority",
-      value: o.mintAuthority,
+      value: mintState.status === "active" ? mintState.address : null,
       displayValue:
-        o.mintAuthority === null ? "Revoked (none)" : o.mintAuthority,
+        mintState.status === "active"
+          ? mintState.address
+          : mintState.status === "revoked"
+            ? "Revoked (none)"
+            : "Unknown — could not be verified",
       source: src,
       note:
-        o.mintAuthority === null
-          ? "No new tokens can be minted."
-          : "The mint authority can create new tokens.",
+        mintState.status === "active"
+          ? "The mint authority can create new tokens."
+          : mintState.status === "revoked"
+            ? "No new tokens can be minted."
+            : "The mint authority could not be verified, so revocation cannot be claimed.",
     });
+    const freezeState = o.freezeAuthorityState;
     items.push({
       label: "Freeze authority",
-      value: o.freezeAuthority,
+      value: freezeState.status === "active" ? freezeState.address : null,
       displayValue:
-        o.freezeAuthority === null ? "Revoked (none)" : o.freezeAuthority,
+        freezeState.status === "active"
+          ? freezeState.address
+          : freezeState.status === "revoked"
+            ? "Revoked (none)"
+            : "Unknown — could not be verified",
       source: src,
       note:
-        o.freezeAuthority === null
-          ? "No account can be frozen."
-          : "The freeze authority can freeze holder accounts.",
+        freezeState.status === "active"
+          ? "The freeze authority can freeze holder accounts."
+          : freezeState.status === "revoked"
+            ? "No account can be frozen."
+            : "The freeze authority could not be verified, so revocation cannot be claimed.",
     });
     const top = o.topHolders[0];
     if (top) {
+      // An unattributed entry is a raw token account, not a verified wallet.
+      const isOwner = top.attribution === "owner";
       items.push({
-        label: "Largest holder",
+        label: isOwner ? "Largest holder" : "Largest token account",
         value: top.address,
         displayValue: `${top.address.slice(0, 8)}… (${top.sharePercent === null ? "?" : `${top.sharePercent.toFixed(2)}%`} of supply)`,
         source: src,
+        note: isOwner
+          ? "Largest holder by resolved owner wallet."
+          : "Owner could not be resolved, so this is the largest raw token account, not a verified wallet.",
       });
     }
     items.push({
@@ -266,12 +350,30 @@ export async function GET(req: NextRequest) {
           ? "Unavailable"
           : `${o.topHoldersSharePercent.toFixed(2)}% of supply`,
       source: src,
+      note: "Owner-aggregated where owners could be resolved.",
     });
+    if (
+      o.topTokenAccountsSharePercent !== null &&
+      o.topTokenAccountsSharePercent !== o.topHoldersSharePercent
+    ) {
+      items.push({
+        label: "Top 10 token accounts, combined share",
+        value: String(o.topTokenAccountsSharePercent),
+        displayValue: `${o.topTokenAccountsSharePercent.toFixed(2)}% of supply`,
+        source: src,
+        note: "Raw token-account concentration, before owner aggregation.",
+      });
+    }
   } else {
-    unavailable.push({
-      field: "onChain",
-      reason: "On-chain data unavailable from Solana RPC.",
-    });
+    unavailable.push(
+      makeUnavailableField(
+        "onChain",
+        "solana-rpc",
+        "On-chain data unavailable from Solana RPC.",
+        true,
+        retrievedAt,
+      ),
+    );
   }
 
   const body: EvidenceResponse = {
@@ -279,8 +381,8 @@ export async function GET(req: NextRequest) {
     token: { name: token.name, symbol: token.symbol },
     items,
     unavailable,
-    fetchedAt: new Date().toISOString(),
+    fetchedAt: retrievedAt,
     attribution: COINGECKO_ATTRIBUTION,
   };
-  return NextResponse.json(body);
+  return body;
 }
