@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { TokenSearch } from "@/components/TokenSearch";
 import { ProofPanel } from "@/components/ProofPanel";
 import { BarChart, LineChart, Sparkline } from "@/components/charts";
+import { ExitImpactBars, HolderDonut, SignalSummary } from "@/components/infographics";
 import {
   Chip,
   DocIcon,
@@ -15,6 +16,7 @@ import {
   SkeletonPanel,
 } from "@/components/ui";
 import { fetchInvestigation, type InvestigationData } from "@/lib/data-source";
+import { topHoldersShare } from "@/lib/infographics";
 import { saveMemo } from "@/lib/history";
 import { buildMemo, type Memo } from "@/lib/memo";
 import { runAllSignals, type Finding, type Severity } from "@/lib/signals/index";
@@ -174,6 +176,7 @@ export function InvestigateWorkspace() {
 
   const token = data?.token ?? null;
   const isFixture = data?.mode === "fixture";
+  const topShare = data ? topHoldersShare(data.onchain.topHolders) : null;
 
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
@@ -354,6 +357,25 @@ export function InvestigateWorkspace() {
                       </p>
                     </div>
                   ) : null}
+                </SectionCard>
+
+                <SectionCard
+                  title="Holder concentration"
+                  description="Who holds the supply: the top 10 wallets against the rest, from on-chain data."
+                  action={
+                    topShare != null ? (
+                      <Chip tone="accent">Top 10: {topShare.toFixed(1)}%</Chip>
+                    ) : undefined
+                  }
+                >
+                  <HolderDonut holders={data.onchain.topHolders} />
+                </SectionCard>
+
+                <SectionCard
+                  title="Exit impact"
+                  description="What selling into current liquidity would do to the price — an estimate from current reserves, not a prediction."
+                >
+                  <ExitImpactBars token={data.token} />
                 </SectionCard>
 
                 <SectionCard
@@ -550,6 +572,13 @@ export function InvestigateWorkspace() {
               </SectionCard>
             ) : (
               <>
+                <SectionCard
+                  title="Signal summary"
+                  description="Severity-weighted view of the signals that fired, with the memo verdict."
+                >
+                  <SignalSummary findings={analysis.signals.findings} verdict={analysis.memo.verdict} />
+                </SectionCard>
+
                 <SectionCard
                   title="Verdict"
                   description="Plain-language summary of the findings. This is not financial advice."

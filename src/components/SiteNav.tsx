@@ -31,7 +31,7 @@ export function SiteNav() {
   const [open, setOpen] = useState(false);
 
   return (
-    <header className="sticky top-0 z-40 border-b border-ink-700 bg-ink-950/90 backdrop-blur">
+    <header className="border-b border-ink-700 bg-ink-950/90 backdrop-blur md:sticky md:top-0 md:z-40">
       <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
         <Link
           href="/"
@@ -108,7 +108,7 @@ export function SiteNav() {
         <nav
           id="mobile-nav"
           aria-label="Mobile"
-          className="border-t border-ink-700 px-4 py-3 md:hidden"
+          className="border-t border-ink-700 bg-ink-950 px-4 py-3 md:hidden"
         >
           <ul className="flex flex-col gap-1">
             {NAV_ITEMS.map((item) => {
