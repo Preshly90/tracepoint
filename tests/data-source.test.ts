@@ -8,9 +8,12 @@ import {
   InvestigationError,
   mapLiveChartResponse,
   mapLiveEvidenceResponse,
+  mapLivePoolHistory,
   mapLiveTokenResponse,
   scaleDecimalString,
 } from "../src/lib/data-source";
+import { assessCoverage, runAllSignals } from "../src/lib/signals/index";
+import { dailySeries, makeInput, poolSnapshot } from "./fixtures";
 
 describe("data-source fixture", () => {
   it("is explicitly marked fixture and fictional", () => {
@@ -381,6 +384,493 @@ describe("data-source supply precision", () => {
     });
     assert.ok(mapped);
     assert.equal(mapped.token.totalSupply, "9007199254740993");
+  });
+});
+
+describe("data-source pool history mapping", () => {
+  function poolHistoryBody() {
+    return {
+      address: "Live111111111111111111111111111111111111",
+      days: 7,
+      points: [{ timestamp: 1000, priceUsd: 2 }],
+      poolHistory: {
+        tokenAddress: "Live111111111111111111111111111111111111",
+        pools: [
+          {
+            address: "PoolA111111111111111111111111111111111111",
+            name: "LIVE / USDC",
+            dexId: "raydium",
+            reserveUsd: 400_000,
+            volume24hUsd: 300_000,
+            feePct: 0.25,
+            sourceUrl: "https://www.geckoterminal.com/solana/pools/PoolA111111111111111111111111111111111111",
+          },
+          {
+            address: "PoolB111111111111111111111111111111111111",
+            name: "LIVE / SOL",
+            dexId: "orca",
+            reserveUsd: 100_000,
+            volume24hUsd: 50_000,
+            feePct: 0.3,
+            sourceUrl: "https://www.geckoterminal.com/solana/pools/PoolB111111111111111111111111111111111111",
+          },
+        ],
+        poolsFetchedAt: "2026-12-08T05:00:00.000Z",
+        volume: {
+          aggregated: [
+            { t: 1000, value: 300_000 },
+            { t: 2000, value: 350_000 },
+          ],
+          perPool: [
+            {
+              poolAddress: "PoolA111111111111111111111111111111111111",
+              dexId: "raydium",
+              reserveUsd: 400_000,
+              feePct: 0.25,
+              points: [
+                { t: 1000, value: 250_000 },
+                { t: 2000, value: 300_000 },
+              ],
+              firstT: 1000,
+              lastT: 2000,
+              fetchedAt: "2026-12-08T05:00:00.000Z",
+            },
+            {
+              poolAddress: "PoolB111111111111111111111111111111111111",
+              dexId: "orca",
+              reserveUsd: 100_000,
+              feePct: 0.3,
+              points: [
+                { t: 1000, value: 50_000 },
+                { t: 2000, value: 50_000 },
+              ],
+              firstT: 1000,
+              lastT: 2000,
+              fetchedAt: "2026-12-08T05:00:00.000Z",
+            },
+          ],
+          poolsIncluded: 2,
+          poolsTotal: 2,
+          droppedTimestamps: 0,
+          fetchedAt: "2026-12-08T05:00:00.000Z",
+        },
+        liquidity: {
+          available: false,
+          reason: "CoinGecko's documented Onchain API reports current per-pool reserves but no historical liquidity series, so no liquidity history is available for this token.",
+          currentReserves: [
+            { poolAddress: "PoolA111111111111111111111111111111111111", reserveUsd: 400_000, fetchedAt: "2026-12-08T05:00:00.000Z" },
+          ],
+          fetchedAt: "2026-12-08T05:00:00.000Z",
+        },
+        fetchedAt: "2026-12-08T05:00:00.000Z",
+      },
+    };
+  }
+
+  it("maps pool snapshots, per-pool volume and the aggregated series", () => {
+    const mapped = mapLivePoolHistory(poolHistoryBody());
+    assert.ok(mapped);
+    assert.equal(mapped.pools.length, 2);
+    assert.equal(mapped.pools[0].poolAddress, "PoolA111111111111111111111111111111111111");
+    assert.equal(mapped.pools[0].dexId, "raydium");
+    assert.equal(mapped.pools[0].reserveUsd, 400_000);
+    assert.equal(mapped.pools[0].feePct, 0.25);
+    assert.deepEqual(mapped.pools[0].volumeSeries, [
+      { t: 1000, value: 250_000 },
+      { t: 2000, value: 300_000 },
+    ]);
+    assert.equal(mapped.pools[1].volumeSeries?.length, 2);
+    assert.deepEqual(mapped.volumeSeries, [
+      { t: 1000, value: 300_000 },
+      { t: 2000, value: 350_000 },
+    ]);
+    assert.equal(mapped.poolsFetchedAt, "2026-12-08T05:00:00.000Z");
+    assert.ok(mapped.liquidityReason?.includes("no historical liquidity series"));
+  });
+
+  it("returns null when the chart response carries no poolHistory block", () => {
+    assert.equal(mapLivePoolHistory({ points: [] }), null);
+    assert.equal(mapLivePoolHistory({ poolHistory: null }), null);
+    assert.equal(mapLivePoolHistory(null), null);
+  });
+
+  it("drops malformed volume points instead of repairing them", () => {
+    const body = poolHistoryBody();
+    const volume = body.poolHistory.volume as unknown as Record<string, unknown>;
+    volume.aggregated = [
+      { t: 1000, value: 300_000 },
+      { t: "bad", value: 1 },
+      { t: 2000, value: -5 },
+      { t: 3000, value: 350_000 },
+    ];
+    const mapped = mapLivePoolHistory(body);
+    assert.ok(mapped);
+    assert.deepEqual(mapped.volumeSeries, [
+      { t: 1000, value: 300_000 },
+      { t: 3000, value: 350_000 },
+    ]);
+  });
+
+  it("maps raw token accounts with their resolved owners", () => {
+    const mapped = mapLiveTokenResponse({
+      token: {
+        address: "Live111111111111111111111111111111111111",
+        name: "Live Token",
+        symbol: "LIVE",
+        decimals: 6,
+        totalSupply: 1_000_000,
+        totalSupplyRaw: "1000000000000",
+        priceUsd: 2.5,
+        marketCapUsd: 2_500_000,
+        fdvUsd: 2_500_000,
+        totalReserveUsd: 400_000,
+        source: { label: "CoinGecko Onchain API", url: "https://example.invalid/token" },
+      },
+      market: null,
+      onChain: {
+        mintAuthority: null,
+        freezeAuthority: null,
+        supply: "1000000000000",
+        topHolders: [],
+        topTokenAccounts: [
+          { address: "AcctA111111111111111111111111111111111", owner: "OwnerA111111111111111111111111111111111", amount: "600000000000", uiAmount: 600_000, sharePercent: 60 },
+          { address: "AcctB111111111111111111111111111111111", owner: null, amount: "100000000000", uiAmount: 100_000, sharePercent: 10 },
+        ],
+        source: { label: "Solana RPC (via Solscan)", url: "https://example.invalid/solscan" },
+      },
+      unavailable: [],
+      fetchedAt: "2026-12-08T05:00:00.000Z",
+    });
+    assert.ok(mapped);
+    assert.equal(mapped.onchain.topTokenAccounts?.length, 2);
+    assert.equal(mapped.onchain.topTokenAccounts?.[0].pct, 60);
+    assert.equal(mapped.onchain.topTokenAccounts?.[0].owner, "OwnerA111111111111111111111111111111111");
+    assert.equal(mapped.onchain.topTokenAccounts?.[1].owner, null);
+  });
+});
+
+describe("data-source live path with pool history", () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  function liveTokenBody() {
+    return {
+      token: {
+        address: "Live111111111111111111111111111111111111",
+        name: "Live Token",
+        symbol: "LIVE",
+        decimals: 6,
+        totalSupply: 1_000_000,
+        totalSupplyRaw: "1000000000000",
+        priceUsd: 2.5,
+        marketCapUsd: 2_500_000,
+        fdvUsd: 2_500_000,
+        totalReserveUsd: 400_000,
+        source: { label: "CoinGecko Onchain API", url: "https://example.invalid/token" },
+      },
+      market: null,
+      onChain: {
+        mintAuthority: null,
+        freezeAuthority: null,
+        mintAuthorityState: { status: "revoked" },
+        freezeAuthorityState: { status: "revoked" },
+        supply: "1000000000000",
+        topHolders: [],
+        topTokenAccounts: [],
+        source: { label: "Solana RPC (via Solscan)", url: "https://example.invalid/solscan" },
+      },
+      unavailable: [],
+      fetchedAt: "2026-12-08T05:00:00.000Z",
+    };
+  }
+
+  function chartWithPools() {
+    return {
+      address: "Live111111111111111111111111111111111111",
+      days: 7,
+      points: [{ timestamp: 1000, priceUsd: 2 }],
+      poolHistory: {
+        tokenAddress: "Live111111111111111111111111111111111111",
+        pools: [
+          { address: "PoolA111111111111111111111111111111111111", name: "LIVE / USDC", dexId: "raydium", reserveUsd: 400_000, volume24hUsd: 300_000, feePct: 0.25, sourceUrl: "https://example.invalid/poolA" },
+        ],
+        poolsFetchedAt: "2026-12-08T05:00:00.000Z",
+        volume: {
+          aggregated: [{ t: 1000, value: 300_000 }],
+          perPool: [
+            { poolAddress: "PoolA111111111111111111111111111111111111", dexId: "raydium", reserveUsd: 400_000, feePct: 0.25, points: [{ t: 1000, value: 300_000 }], firstT: 1000, lastT: 1000, fetchedAt: "2026-12-08T05:00:00.000Z" },
+          ],
+          poolsIncluded: 1,
+          poolsTotal: 1,
+          droppedTimestamps: 0,
+          fetchedAt: "2026-12-08T05:00:00.000Z",
+        },
+        liquidity: {
+          available: false,
+          reason: "CoinGecko's documented Onchain API reports current per-pool reserves but no historical liquidity series, so no liquidity history is available for this token.",
+          currentReserves: [],
+          fetchedAt: "2026-12-08T05:00:00.000Z",
+        },
+        fetchedAt: "2026-12-08T05:00:00.000Z",
+      },
+    };
+  }
+
+  it("maps poolHistory into pools + volumeSeries, and records why liquidity history is null", async () => {
+    globalThis.fetch = (async (url: string) => {
+      if (url.startsWith("/api/token")) {
+        return new Response(JSON.stringify(liveTokenBody()), { status: 200 });
+      }
+      if (url.startsWith("/api/chart")) {
+        assert.ok(url.includes("include=pools"), "chart fetch must request pool history");
+        return new Response(JSON.stringify(chartWithPools()), { status: 200 });
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    }) as typeof fetch;
+    const result = await fetchInvestigationResult("LIVE");
+    assert.equal(result.mode, "live");
+    if (result.mode !== "live") return;
+    assert.equal(result.pools?.length, 1);
+    assert.equal(result.pools?.[0].poolAddress, "PoolA111111111111111111111111111111111111");
+    assert.equal(result.pools?.[0].volumeSeries?.length, 1);
+    assert.equal(result.poolsFetchedAt, "2026-12-08T05:00:00.000Z");
+    assert.deepEqual(result.volumeSeries, [{ t: 1000, value: 300_000 }]);
+    assert.equal(result.liquiditySeries, null);
+    const liqField = result.unavailableFields.find((f) => f.field === "liquiditySeries");
+    assert.ok(liqField, "liquidity history must have a structured reason, not a silent null");
+    assert.ok(liqField.reason.includes("no historical liquidity series"));
+    assert.equal(liqField.retryable, false);
+    assert.equal(liqField.source, "coingecko");
+  });
+
+  it("records poolHistory as unavailable when the chart route returns none", async () => {
+    globalThis.fetch = (async (url: string) => {
+      if (url.startsWith("/api/token")) {
+        return new Response(JSON.stringify(liveTokenBody()), { status: 200 });
+      }
+      if (url.startsWith("/api/chart")) {
+        return new Response(JSON.stringify({ points: [{ timestamp: 1000, priceUsd: 2 }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    }) as typeof fetch;
+    const result = await fetchInvestigationResult("LIVE");
+    assert.equal(result.mode, "live");
+    if (result.mode !== "live") return;
+    assert.equal(result.pools, null);
+    assert.equal(result.volumeSeries, null);
+    assert.equal(result.liquiditySeries, null);
+    const poolField = result.unavailableFields.find((f) => f.field === "poolHistory");
+    assert.ok(poolField, "missing pool history must be recorded as an unavailable field");
+    assert.ok(poolField.reason.includes("did not return per-pool history"));
+    assert.equal(poolField.retryable, true);
+    const volField = result.unavailableFields.find((f) => f.field === "volumeSeries");
+    assert.ok(volField, "missing volume series must be recorded, not silently null");
+  });
+});
+
+describe("signal wiring: pool-aware exit in the live path", () => {
+  const fetchedAt = "2026-12-08T05:00:00.000Z";
+
+  it("runs the pool-aware exit when pools exist, superseding the aggregate view", () => {
+    const input = makeInput(
+      {},
+      {},
+      {
+        pools: [
+          poolSnapshot({ poolAddress: "PoolA111111111111111111111111111111111111", reserveUsd: 1_000, feePct: 0.25 }),
+          poolSnapshot({ poolAddress: "PoolB111111111111111111111111111111111111", dexId: "raydium", reserveUsd: 1_000, feePct: 0.25 }),
+        ],
+        poolsFetchedAt: fetchedAt,
+      },
+    );
+    const { findings, coverage } = runAllSignals(input);
+    const ids = findings.map((f) => f.id);
+    assert.ok(ids.includes("exit-pool-severe"), `expected a pool-aware finding, got ${ids.join(", ")}`);
+    assert.ok(!ids.some((id) => id.startsWith("exit-impact-")), "aggregate finding must not duplicate the pool-aware one");
+    // Still five checks — the pool-aware view folds into exit-impact.
+    assert.deepEqual(coverage.checksAttempted, [
+      "liquidity-deterioration",
+      "volume-anomalies",
+      "price-liquidity-divergence",
+      "exit-impact",
+      "holder-authority",
+    ]);
+    assert.ok(coverage.checksCompleted.includes("exit-impact"));
+  });
+
+  it("falls back to the aggregate exit when no pool data exists", () => {
+    const input = makeInput({}, {}, { volume: dailySeries([100_000, 100_000, 100_000, 100_000, 100_000, 100_000, 100_000, 100_000]) });
+    const { findings } = runAllSignals(input);
+    const ids = findings.map((f) => f.id);
+    assert.ok(ids.some((id) => id.startsWith("exit-impact-")), "aggregate exit finding must run without pools");
+    assert.ok(!ids.some((id) => id.startsWith("exit-pool-")), "no pool-aware finding without pool data");
+  });
+
+  it("keeps the aggregate exit and says why when pools exist but none can be modelled", () => {
+    const input = makeInput(
+      {},
+      {},
+      {
+        pools: [
+          poolSnapshot({ poolAddress: "PoolA111111111111111111111111111111111111", dexId: "orca", reserveUsd: 2_000_000 }),
+          poolSnapshot({ poolAddress: "PoolB111111111111111111111111111111111111", dexId: "orca", reserveUsd: 2_000_000 }),
+        ],
+        poolsFetchedAt: fetchedAt,
+      },
+    );
+    const { findings, unavailable } = runAllSignals(input);
+    const ids = findings.map((f) => f.id);
+    assert.ok(ids.some((id) => id.startsWith("exit-impact-")), "aggregate fallback must run when no pool can be modelled");
+    assert.ok(!ids.some((id) => id.startsWith("exit-pool-")));
+    assert.ok(
+      unavailable.some((u) => u.includes("concentrated-liquidity")),
+      "the reason the pool-aware view could not run must be recorded",
+    );
+  });
+
+  it("runs the pool-aware exit even when the aggregate liquidity figure is missing", () => {
+    const input = makeInput(
+      { liquidityUsd: null },
+      {},
+      {
+        pools: [
+          poolSnapshot({ poolAddress: "PoolA111111111111111111111111111111111111", reserveUsd: 1_000, feePct: 0.25 }),
+        ],
+        poolsFetchedAt: fetchedAt,
+      },
+    );
+    const { findings, coverage } = runAllSignals(input);
+    assert.ok(findings.some((f) => f.id.startsWith("exit-pool-")), "pool reserves alone must support the exit check");
+    assert.ok(coverage.checksCompleted.includes("exit-impact"));
+  });
+});
+
+describe("coverage and confidence (spec 5.5)", () => {
+  it("assigns high confidence to a pool-aware finding covering all reserves with fees known", () => {
+    const input = makeInput(
+      {},
+      {},
+      {
+        pools: [
+          poolSnapshot({ poolAddress: "PoolA111111111111111111111111111111111111", reserveUsd: 1_000, feePct: 0.25 }),
+          poolSnapshot({ poolAddress: "PoolB111111111111111111111111111111111111", dexId: "raydium", reserveUsd: 1_000, feePct: 0.25 }),
+        ],
+        poolsFetchedAt: "2026-12-08T05:00:00.000Z",
+      },
+    );
+    const { findings, coverage } = runAllSignals(input);
+    const exitFinding = findings.find((f) => f.id.startsWith("exit-pool-"));
+    assert.ok(exitFinding);
+    const conf = coverage.confidence.find((c) => c.findingId === exitFinding.id);
+    assert.ok(conf, "every finding must carry a confidence entry");
+    assert.equal(conf.level, "high");
+    assert.equal(conf.checkId, "exit-impact");
+    assert.ok(conf.basis.some((b) => b.includes("100.0% of reported reserves")));
+    assert.deepEqual(conf.wouldImprove, []);
+  });
+
+  it("assigns medium confidence to the aggregate exit, naming per-pool data as the improvement", () => {
+    const input = makeInput();
+    const { findings, coverage } = runAllSignals(input);
+    const exitFinding = findings.find((f) => f.id.startsWith("exit-impact-"));
+    assert.ok(exitFinding);
+    const conf = coverage.confidence.find((c) => c.findingId === exitFinding.id);
+    assert.ok(conf);
+    assert.equal(conf.level, "medium");
+    assert.ok(conf.basis.some((b) => b.includes("Aggregate estimate")));
+    assert.ok(conf.wouldImprove.some((w) => w.includes("Per-pool reserve data")));
+  });
+
+  it("assigns high confidence to a verified authority finding and medium when holders are unattributed", () => {
+    const verified = makeInput(
+      {},
+      {
+        mintAuthority: "MintAuth11111111111111111111111111111111",
+        mintAuthorityState: { status: "active", address: "MintAuth11111111111111111111111111111111" },
+        topHolders: [
+          { address: "OwnerA1111111111111111111111111111111111", amount: "400000000000", pct: 40, tokenAccounts: ["AcctA1111111111111111111111111111111111"], attribution: "owner" },
+        ],
+      },
+    );
+    const { coverage } = runAllSignals(verified);
+    const authConf = coverage.confidence.find((c) => c.findingId === "auth-mint-active");
+    assert.ok(authConf);
+    assert.equal(authConf.level, "high");
+    const holderConf = coverage.confidence.find((c) => c.findingId === "holders-top1-extreme");
+    assert.ok(holderConf);
+    assert.equal(holderConf.level, "high");
+
+    const unattributed = makeInput(
+      {},
+      {
+        mintAuthority: "MintAuth11111111111111111111111111111111",
+        mintAuthorityState: { status: "active", address: "MintAuth11111111111111111111111111111111" },
+        topHolders: [
+          { address: "AcctA1111111111111111111111111111111111", amount: "400000000000", pct: 40, tokenAccounts: ["AcctA1111111111111111111111111111111111"], attribution: "unattributed" },
+        ],
+      },
+    );
+    const second = runAllSignals(unattributed);
+    const holderConf2 = second.coverage.confidence.find((c) => c.findingId === "holders-top1-extreme");
+    assert.ok(holderConf2);
+    assert.equal(holderConf2.level, "medium");
+    assert.ok(holderConf2.wouldImprove.some((w) => w.includes("Owner resolution")));
+  });
+
+  it("lists failed sources with source, field and retrieval time", () => {
+    const input = {
+      ...makeInput(),
+      unavailableFields: [
+        { field: "topHolders", source: "solana-rpc", reason: "RPC rate-limited.", retrievedAt: "2026-12-08T05:00:00.000Z", retryable: true },
+        { field: "poolHistory", source: "chart-route", reason: "No pool history returned.", retrievedAt: "2026-12-08T05:00:00.000Z", retryable: true },
+      ],
+    };
+    const { coverage } = runAllSignals(input);
+    assert.equal(coverage.failedSources.length, 2);
+    assert.equal(coverage.failedSources[0].source, "solana-rpc");
+    assert.equal(coverage.failedSources[0].field, "topHolders");
+    assert.equal(coverage.failedSources[0].retrievedAt, "2026-12-08T05:00:00.000Z");
+    assert.equal(coverage.failedSources[0].retryable, true);
+  });
+
+  it("keeps insufficient evidence a first-class result: no findings, no confidence entries, coverage insufficient", () => {
+    const input = makeInput(
+      {
+        priceUsd: null,
+        marketCapUsd: null,
+        fdvUsd: null,
+        volume24hUsd: null,
+        liquidityUsd: null,
+        priceChange24h: null,
+        priceChange7d: null,
+        priceChange30d: null,
+        totalSupply: null,
+      },
+      {
+        mintAuthorityState: { status: "unknown", reason: "RPC failed." },
+        freezeAuthorityState: { status: "unknown", reason: "RPC failed." },
+        topHolders: [],
+      },
+      {},
+    );
+    const { findings, coverage } = runAllSignals(input);
+    assert.equal(coverage.coverage, "insufficient");
+    assert.deepEqual(findings, []);
+    assert.deepEqual(coverage.confidence, []);
+    assert.equal(coverage.wouldImprove.length, 5);
+  });
+
+  it("assessCoverage stays callable with checks only (backward compatible)", () => {
+    const report = assessCoverage([
+      { checkId: "holder-authority", ran: true },
+      { checkId: "exit-impact", ran: false, skippedReason: "No liquidity." },
+    ]);
+    assert.equal(report.coverage, "partial");
+    assert.deepEqual(report.confidence, []);
+    assert.deepEqual(report.failedSources, []);
   });
 });
 

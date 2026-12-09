@@ -10,12 +10,14 @@
  * The verdict is plain, qualified language. It is NOT financial advice.
  */
 import type {
+  AuthorityState,
   ChartPoint,
   Finding,
   OnChainInfo,
   TokenData,
 } from "./signals/types";
 import { fmtNum, fmtPct, fmtUsd, supplyToTokens } from "./signals/util";
+import { resolveAuthorityState } from "./signals/holder-authority";
 
 export interface MemoFigure {
   label: string;
@@ -44,8 +46,11 @@ export const REPORT_VERSION = 1;
  * Methodology version of the signal engine that produced the findings.
  * Bump whenever a signal detector's logic changes, so a fingerprint
  * always names the methodology that produced it.
+ * 1.1.0: pool-aware exit wired into the signal run (superseding the
+ * aggregate view when per-pool data exists) + per-finding confidence
+ * from data completeness and method reliability (spec §5.5).
  */
-export const METHODOLOGY_VERSION = "1.0.0";
+export const METHODOLOGY_VERSION = "1.1.0";
 
 export interface MemoSection {
   id: string;
@@ -217,16 +222,38 @@ export function buildMemo(input: BuildMemoInput): Memo {
     );
   }
 
+  // Authority copy renders from the explicit states, never from the
+  // legacy nullable addresses: a null legacy address also covers
+  // `unknown`, and a memo must never over-claim revocation when the
+  // route reported unknown.
+  const mintState = resolveAuthorityState(
+    onchain.mintAuthorityState,
+    onchain.mintAuthority,
+  );
+  const freezeState = resolveAuthorityState(
+    onchain.freezeAuthorityState,
+    onchain.freezeAuthority,
+  );
+  const authorityFigure = (state: AuthorityState): string => {
+    if (state.status === "active") return state.address;
+    if (state.status === "revoked") return "revoked (verified)";
+    return "unknown — could not be verified";
+  };
+
   const holderParagraphs: string[] = [];
-  if (onchain.mintAuthority == null) {
+  if (mintState.status === "active") {
+    holderParagraphs.push(`Mint authority is still active: the controlling account (${mintState.address}) can create new tokens and dilute holders.`);
+  } else if (mintState.status === "revoked") {
     holderParagraphs.push("Mint authority is revoked: no account can create new tokens.");
   } else {
-    holderParagraphs.push("Mint authority is still active: the controlling account can create new tokens and dilute holders.");
+    holderParagraphs.push(`Mint authority state could not be verified (${mintState.reason}), so revocation could not be confirmed — this is unknown, not revoked.`);
   }
-  if (onchain.freezeAuthority != null) {
-    holderParagraphs.push("Freeze authority is still active: the controlling account can freeze any holder's tokens.");
+  if (freezeState.status === "active") {
+    holderParagraphs.push(`Freeze authority is still active: the controlling account (${freezeState.address}) can freeze any holder's tokens.`);
+  } else if (freezeState.status === "revoked") {
+    holderParagraphs.push("Freeze authority is revoked: no account can freeze holder balances.");
   } else {
-    holderParagraphs.push("Freeze authority is not set: no account can freeze holder balances.");
+    holderParagraphs.push(`Freeze authority state could not be verified (${freezeState.reason}), so it is unknown whether any account can freeze holder balances.`);
   }
   if (topHolders.length === 0) {
     holderParagraphs.push("No holder data was available, so ownership concentration could not be measured.");
@@ -295,8 +322,8 @@ export function buildMemo(input: BuildMemoInput): Memo {
       title: "Holder concentration & authority risks",
       paragraphs: holderParagraphs,
       figures: [
-        { label: "Mint authority", value: onchain.mintAuthority ?? "revoked (null)", sourceUrl: solscan },
-        { label: "Freeze authority", value: onchain.freezeAuthority ?? "not set (null)", sourceUrl: solscan },
+        { label: "Mint authority", value: authorityFigure(mintState), sourceUrl: solscan },
+        { label: "Freeze authority", value: authorityFigure(freezeState), sourceUrl: solscan },
         {
           label: "Top 5 holders combined",
           value: topHolders.length === 0 ? "unavailable" : fmtPct(top5Pct),

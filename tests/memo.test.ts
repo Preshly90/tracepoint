@@ -66,6 +66,78 @@ describe("memo builder", () => {
     assert.ok(memo.verdict.text.includes("not a claim that the token is a scam"));
   });
 
+  it("never claims revoked when the authority state is unknown", () => {
+    const memo = buildMemo({
+      token: baseToken(),
+      chart: [],
+      onchain: baseOnchain({
+        mintAuthority: null,
+        freezeAuthority: null,
+        mintAuthorityState: { status: "unknown", reason: "RPC failed." },
+        freezeAuthorityState: { status: "unknown", reason: "RPC failed." },
+        topHolders: [],
+      }),
+      findings: [],
+      unavailable: ["Mint authority state could not be verified."],
+      generatedAt: "2026-12-08T05:00:00.000Z",
+    });
+    const section = memo.sections.find((s) => s.id === "holders-authority");
+    assert.ok(section, "holders-authority section must exist");
+    const text = section.paragraphs.join(" ");
+    assert.ok(text.includes("could not be verified"), "unknown mint authority must be worded as unverified");
+    assert.ok(!text.includes("Mint authority is revoked"), "must never claim revoked on unknown");
+    assert.ok(!text.includes("Freeze authority is not set"), "must never claim not set on unknown");
+    assert.ok(!text.includes("Freeze authority is revoked"), "must never claim revoked on unknown");
+    const mintFig = section.figures.find((f) => f.label === "Mint authority");
+    assert.equal(mintFig?.value, "unknown — could not be verified");
+    const freezeFig = section.figures.find((f) => f.label === "Freeze authority");
+    assert.equal(freezeFig?.value, "unknown — could not be verified");
+  });
+
+  it("renders verified revoked and active states distinctly", () => {
+    const revoked = buildMemo({
+      token: baseToken(),
+      chart: [],
+      onchain: baseOnchain({
+        mintAuthority: null,
+        freezeAuthority: null,
+        mintAuthorityState: { status: "revoked" },
+        freezeAuthorityState: { status: "revoked" },
+      }),
+      findings: [],
+      unavailable: [],
+      generatedAt: "2026-12-08T05:00:00.000Z",
+    });
+    const revokedSection = revoked.sections.find((s) => s.id === "holders-authority");
+    assert.ok(revokedSection?.paragraphs.join(" ").includes("Mint authority is revoked"));
+    assert.ok(revokedSection?.paragraphs.join(" ").includes("Freeze authority is revoked"));
+    assert.equal(
+      revokedSection?.figures.find((f) => f.label === "Mint authority")?.value,
+      "revoked (verified)",
+    );
+
+    const active = buildMemo({
+      token: baseToken(),
+      chart: [],
+      onchain: baseOnchain({
+        mintAuthority: "MintAuth11111111111111111111111111111111",
+        freezeAuthority: "FreezeAuth111111111111111111111111111111",
+        mintAuthorityState: { status: "active", address: "MintAuth11111111111111111111111111111111" },
+        freezeAuthorityState: { status: "active", address: "FreezeAuth111111111111111111111111111111" },
+      }),
+      findings: [],
+      unavailable: [],
+      generatedAt: "2026-12-08T05:00:00.000Z",
+    });
+    const activeSection = active.sections.find((s) => s.id === "holders-authority");
+    assert.ok(activeSection?.paragraphs.join(" ").includes("Mint authority is still active"));
+    assert.ok(activeSection?.paragraphs.join(" ").includes("Freeze authority is still active"));
+    assert.equal(
+      activeSection?.figures.find((f) => f.label === "Mint authority")?.value,
+      "MintAuth11111111111111111111111111111111",
+    );
+  });
+
   it("verdict is low when nothing fires and says data gaps exist", () => {
     const input = makeInput();
     const { findings } = runAllSignals(input);
@@ -130,7 +202,7 @@ describe("memo report payload (spec §6 — fingerprint coverage)", () => {
     assert.equal(memo.version, REPORT_VERSION);
     assert.equal(memo.version, 1);
     assert.equal(memo.methodologyVersion, METHODOLOGY_VERSION);
-    assert.equal(memo.methodologyVersion, "1.0.0");
+    assert.equal(memo.methodologyVersion, "1.1.0");
     assert.equal(memo.generatedAt, "2026-12-08T05:00:00.000Z");
   });
 

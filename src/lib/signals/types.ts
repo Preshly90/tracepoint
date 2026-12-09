@@ -10,9 +10,9 @@
  * Rule: missing data is `null` and means "unavailable", never zero.
  */
 
-import type { AuthorityState } from "../types";
+import type { AuthorityState, UnavailableField } from "../types";
 
-export type { AuthorityState } from "../types";
+export type { AuthorityState, UnavailableField } from "../types";
 
 export interface TokenData {
   address: string;
@@ -47,6 +47,13 @@ export interface HolderInfo {
   amount: string;
   pct: number | null;
   /**
+   * Resolved owner wallet of this token account, when the entry is a
+   * raw token account (topTokenAccounts) and its owner could be
+   * resolved. Null when the owner could not be resolved. Absent on
+   * owner-aggregated entries, where `address` IS the owner.
+   */
+  owner?: string | null;
+  /**
    * Token account addresses aggregated into this entry (owner
    * aggregation). Absent on legacy payloads.
    */
@@ -75,12 +82,53 @@ export interface OnChainInfo {
   freezeAuthorityState: AuthorityState;
   supply: string | null;
   topHolders: HolderInfo[];
+  /**
+   * Raw largest token accounts, unaggregated (before owner
+   * aggregation). Absent on legacy payloads — the owner view
+   * (`topHolders`) is then the only concentration view available,
+   * and the account view must be reported unavailable, never
+   * reconstructed from the owner view.
+   */
+  topTokenAccounts?: HolderInfo[];
+}
+
+/** One pool as the engine consumes it: current reserve snapshot + real per-pool volume history. */
+export interface PoolSnapshot {
+  poolAddress: string;
+  dexId: string | null;
+  name?: string;
+  /** Current total reserves, USD. Null = not reported. */
+  reserveUsd: number | null;
+  /** Reported pool fee, percent (0.25 = 0.25%). Null = not reported. */
+  feePct: number | null;
+  /** 24h volume, USD. Null = not reported. */
+  volume24hUsd?: number | null;
+  /**
+   * Per-pool daily volume history (real OHLCV-derived candles),
+   * oldest first. Absent = no volume history for this pool.
+   * NOTE: there is no historical liquidity series — CoinGecko's
+   * documented Onchain API exposes only the current reserve
+   * snapshot, so `reserveUsd` is a single point in time, never a
+   * trend. Any analysis that needs liquidity history must say so.
+   */
+  volumeSeries?: SeriesPoint[];
+  /** GeckoTerminal pool page for this pool. */
+  sourceUrl?: string;
 }
 
 /** Optional extra series the chart route may supply. Absent = unavailable. */
 export interface ExtraSeries {
   volume?: SeriesPoint[];
   liquidity?: SeriesPoint[];
+  /**
+   * Per-pool snapshots (current reserves + per-pool volume history).
+   * Absent = no pool-level data was available; the pool-aware
+   * detectors then cannot run and the aggregate views stay as
+   * fallback, never as a substitute.
+   */
+  pools?: PoolSnapshot[];
+  /** ISO time the pool snapshots were fetched (quote timestamp). */
+  poolsFetchedAt?: string;
 }
 
 export type Severity = "info" | "watch" | "high";
@@ -138,6 +186,46 @@ export interface CoverageCheck {
   skippedReason?: string;
 }
 
+/**
+ * Confidence of one finding, from data completeness + method
+ * reliability — never an arbitrary visual score (spec §5.5).
+ * - `high`: the finding rests on complete inputs read directly from
+ *   the source (e.g. a verified authority state, a full history
+ *   window, a pool-aware estimate covering ~all reserves).
+ * - `medium`: the finding ran, but a supporting input was missing or
+ *   partial (e.g. some holders unattributed, a short history window,
+ *   an aggregate estimate used where per-pool data was unavailable).
+ * - `low`: the finding ran on minimal inputs (e.g. a 2-point trend,
+ *   a partial-coverage estimate) — treat it as a lead, not a result.
+ * A finding whose check did not run does not exist; the overall
+ * `coverage: "insufficient"` verdict is the first-class result for
+ * that case, not a low-confidence finding.
+ */
+export type ConfidenceLevel = "high" | "medium" | "low";
+
+export interface FindingConfidence {
+  findingId: string;
+  checkId: string;
+  level: ConfidenceLevel;
+  /** Data-completeness / method facts that justify the level. */
+  basis: string[];
+  /** Missing data that would materially improve this finding's confidence. */
+  wouldImprove: string[];
+}
+
+/** One failed source, with freshness/retrieval time (spec §5.5). */
+export interface FailedSource {
+  /** Which upstream was asked, e.g. "solana-rpc" | "coingecko" | "chart-route". */
+  source: string;
+  /** The field that could not be filled, e.g. "topHolders" | "poolHistory". */
+  field: string;
+  reason: string;
+  /** ISO timestamp of the retrieval attempt; null when not recorded. */
+  retrievedAt: string | null;
+  /** Whether retrying later could plausibly succeed. */
+  retryable: boolean;
+}
+
 /** Evidence-coverage report for a full signal run. */
 export interface CoverageReport {
   coverage: VerdictCoverage;
@@ -151,6 +239,18 @@ export interface CoverageReport {
   checksSkipped: { check: string; reason: string }[];
   /** Missing data that would materially improve confidence. */
   wouldImprove: string[];
+  /**
+   * Per-finding confidence (spec §5.5), in the same order as the
+   * run's findings. A finding's confidence names what would improve
+   * it, so the presentation layer can render it beside the finding.
+   */
+  confidence: FindingConfidence[];
+  /**
+   * Failed sources / unavailable fields, with source, freshness and
+   * retrieval time. Empty when the runner was given no structured
+   * unavailable fields — the checksSkipped reasons still apply.
+   */
+  failedSources: FailedSource[];
 }
 
 export interface SignalInput {
@@ -158,4 +258,11 @@ export interface SignalInput {
   chart: ChartPoint[];
   onchain: OnChainInfo;
   series?: ExtraSeries;
+  /**
+   * Structured unavailable fields from the data layer, when the
+   * caller has them. The runner surfaces them as `failedSources`
+   * (source/freshness/retrieval time) in the coverage report.
+   * Absent = the runner knows only the per-check skip reasons.
+   */
+  unavailableFields?: UnavailableField[];
 }

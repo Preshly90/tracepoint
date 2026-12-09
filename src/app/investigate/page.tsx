@@ -7,7 +7,7 @@ import { SkeletonBlock } from "@/components/ui";
 export const metadata: Metadata = {
   title: "Investigate — TRACEPOINT",
   description:
-    "Investigation workspace: token identity, market overview, charts, evidence, intelligence and proof — one sourced due-diligence memo.",
+    "Investigation workspace in six parts — Overview, Liquidity Intelligence, Market Reconstruction, Wallet Intelligence, Investigation Reports and Proof & Verification — one sourced due-diligence memo.",
 };
 
 export default function InvestigatePage() {

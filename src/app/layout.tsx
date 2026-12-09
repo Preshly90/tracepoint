@@ -19,7 +19,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "TRACEPOINT — On-chain Market Forensics & Intelligence",
   description:
-    "Paste a Solana token address or ticker and get a sourced due-diligence memo: live market data, holder and liquidity signals, and evidence you can verify. Built for the Long Tail hackathon (AI Agents track).",
+    "Paste a Solana token address or ticker and get a sourced due-diligence memo: live market data, holder and liquidity signals, and evidence you can verify. Built for the Long Tail hackathon (Analytics, Data & Media track).",
   metadataBase: new URL("https://tracepoint.vercel.app"),
   openGraph: {
     title: "TRACEPOINT — On-chain Market Forensics & Intelligence",

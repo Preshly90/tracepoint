@@ -1,5 +1,5 @@
 /** Shared fixtures for the engine unit tests. All values are invented test data. */
-import type { OnChainInfo, SignalInput, TokenData } from "../src/lib/signals/types";
+import type { OnChainInfo, PoolSnapshot, SignalInput, TokenData } from "../src/lib/signals/types";
 import type { ExitPool } from "../src/lib/signals/exit-impact";
 import type { SeriesPoint } from "../src/lib/signals/types";
 
@@ -26,6 +26,21 @@ export function exitPool(overrides: Partial<ExitPool> = {}): ExitPool {
     name: "TEST / USDC",
     reserveUsd: 2_000_000,
     feePct: 0.25,
+    ...overrides,
+  };
+}
+
+/** One pool snapshot fixture (Raydium AMM) with a daily volume history. */
+export function poolSnapshot(overrides: Partial<PoolSnapshot> = {}): PoolSnapshot {
+  return {
+    poolAddress: "PoolA111111111111111111111111111111111111",
+    dexId: "raydium",
+    name: "TEST / USDC",
+    reserveUsd: 2_000_000,
+    feePct: 0.25,
+    volume24hUsd: 500_000,
+    volumeSeries: dailySeries([100_000, 110_000, 105_000, 120_000, 115_000, 130_000, 125_000, 140_000]),
+    sourceUrl: "https://www.geckoterminal.com/solana/pools/PoolA111111111111111111111111111111111111",
     ...overrides,
   };
 }

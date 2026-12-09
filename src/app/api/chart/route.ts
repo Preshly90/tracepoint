@@ -18,6 +18,8 @@ import {
   CoinGeckoError,
   getMarketChart,
   getOnchainToken,
+  getTokenPoolHistory,
+  type TokenPoolHistory,
 } from "@/lib/coingecko";
 import { isBase58Address } from "@/lib/solana";
 import {
@@ -31,8 +33,23 @@ import { toApiErrorBody, type ChartResponse } from "@/lib/types";
 
 const ALLOWED_DAYS = [1, 7, 14, 30, 90, 180, 365];
 
-/** Successful chart responses only; keyed by address + days. */
-const chartCache = new BoundedCache<ChartResponse>({
+/**
+ * Chart response with optional pool history (`?include=pools`).
+ * `poolHistory` is real per-pool volume history + current reserve
+ * snapshots from `getTokenPoolHistory`; there is no historical
+ * liquidity series (the API exposes only current reserves), so
+ * `poolHistory.liquidity.available` is always false with the reason.
+ */
+export type ChartResponseWithPools = ChartResponse & {
+  poolHistory?: TokenPoolHistory;
+  /** Why pool history is absent when `?include=pools` was requested. */
+  poolHistoryUnavailable?: string;
+  /** Why the price series is empty when pools were still served. */
+  priceUnavailable?: string;
+};
+
+/** Successful chart responses only; keyed by address + days + pools flag. */
+const chartCache = new BoundedCache<ChartResponseWithPools>({
   maxEntries: 200,
   defaultTtlMs: 120_000,
 });
@@ -89,7 +106,12 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const cacheKey = `chart:${address}:${days}`;
+  const includePools = (params.get("include") ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .includes("pools");
+
+  const cacheKey = `chart:${address}:${days}:${includePools ? "pools" : "base"}`;
   const cached = chartCache.get(cacheKey);
   if (cached) {
     // Original `fetchedAt` is preserved: it is the retrieval time.
@@ -97,7 +119,9 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const body = await coalesce(cacheKey, () => buildChart(address, days));
+    const body = await coalesce(cacheKey, () =>
+      buildChartWithPools(address, days, includePools),
+    );
     chartCache.set(cacheKey, body);
     return NextResponse.json(body);
   } catch (err) {
@@ -143,4 +167,56 @@ async function buildChart(address: string, days: number): Promise<ChartResponse>
     attribution: COINGECKO_ATTRIBUTION,
   };
   return body;
+}
+
+/**
+ * Price chart plus, when requested, best-effort pool history.
+ * Pool history is fetched in parallel and never fails the chart:
+ * a failed pool fetch is reported as `poolHistoryUnavailable`.
+ * When the token has no linked CoinGecko coin (price 404) but pool
+ * history succeeds, the pools are still served with empty points and
+ * `priceUnavailable` — pools do not need a coin id. Any other price
+ * failure (rate limit, upstream error) is rethrown unchanged.
+ */
+async function buildChartWithPools(
+  address: string,
+  days: number,
+  includePools: boolean,
+): Promise<ChartResponseWithPools> {
+  if (!includePools) return buildChart(address, days);
+  const [price, pools] = await Promise.allSettled([
+    buildChart(address, days),
+    getTokenPoolHistory(address, days),
+  ]);
+  const poolPart =
+    pools.status === "fulfilled"
+      ? { poolHistory: pools.value }
+      : {
+          poolHistoryUnavailable:
+            pools.reason instanceof Error
+              ? pools.reason.message
+              : "Pool history could not be fetched.",
+        };
+  if (price.status === "fulfilled") return { ...price.value, ...poolPart };
+  if (
+    pools.status === "fulfilled" &&
+    price.reason instanceof CoinGeckoError &&
+    price.reason.kind === "not-found"
+  ) {
+    return {
+      address,
+      coinId: "",
+      days,
+      points: [],
+      source: {
+        label: "CoinGecko",
+        url: "https://www.coingecko.com",
+      },
+      fetchedAt: new Date().toISOString(),
+      attribution: COINGECKO_ATTRIBUTION,
+      priceUnavailable: price.reason.message,
+      ...poolPart,
+    };
+  }
+  throw price.reason;
 }

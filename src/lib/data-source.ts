@@ -21,6 +21,7 @@ import type {
   ChartPoint,
   HolderInfo,
   OnChainInfo,
+  PoolSnapshot,
   SeriesPoint,
   TokenData,
 } from "./signals/types";
@@ -128,6 +129,16 @@ export interface InvestigationData {
   onchain: OnChainInfo;
   volumeSeries: SeriesPoint[] | null;
   liquiditySeries: SeriesPoint[] | null;
+  /**
+   * Per-pool snapshots (current reserves + per-pool volume history),
+   * from the chart route's `poolHistory` block. Null when the route
+   * did not return pool history — the pool-aware checks then cannot
+   * run and the aggregate views stay as fallback. A structured
+   * unavailable field records why.
+   */
+  pools: PoolSnapshot[] | null;
+  /** ISO time the pool snapshots were fetched (quote timestamp). */
+  poolsFetchedAt: string | null;
   evidence: EvidenceEntry[];
   /** Reasons the data layer itself reported (e.g. a source that failed). */
   routeUnavailable: string[];
@@ -137,6 +148,15 @@ export interface InvestigationData {
 }
 
 const DAY = 86_400_000;
+
+/**
+ * No liquidity history exists for any token: CoinGecko's documented
+ * Onchain API reports current per-pool reserves but no historical
+ * liquidity series. Used when the chart route gives no reason of its
+ * own (the route's own reason wins when present).
+ */
+const LIQUIDITY_HISTORY_REASON =
+  "CoinGecko's documented Onchain API reports current per-pool reserves but no historical liquidity series, so no liquidity history is available for this token.";
 
 /**
  * Fixture investigation. Deliberately fictional (symbol FIXT) and
@@ -209,7 +229,7 @@ export function buildFixtureInvestigation(query: string, fetchedAt: string): Inv
     { label: "Solscan token account", value: "FIXT mint, supply, authorities, top holders", sourceUrl: token.sourceUrls["solscan"], capturedAt: fetchedAt },
   ];
 
-  return { mode: "fixture", query, token, chart, onchain, volumeSeries, liquiditySeries, evidence, routeUnavailable: [], unavailableFields: [], fetchedAt };
+  return { mode: "fixture", query, token, chart, onchain, volumeSeries, liquiditySeries, pools: null, poolsFetchedAt: null, evidence, routeUnavailable: [], unavailableFields: [], fetchedAt };
 }
 
 async function fetchJson<T>(url: string): Promise<T> {
@@ -513,6 +533,27 @@ export function mapLiveTokenResponse(body: unknown): MappedToken | null {
     })
     .filter((h) => h.address.length > 0);
 
+  // Raw largest token accounts, unaggregated (owner view vs account
+  // view for concentration). The owner is preserved where the route
+  // resolved it — it is what lets the concentration layer label a
+  // pool vault (an account owned by a known AMM program).
+  const topTokenAccountsRaw = Array.isArray(onChain.topTokenAccounts)
+    ? onChain.topTokenAccounts
+    : [];
+  const topTokenAccounts: HolderInfo[] = topTokenAccountsRaw
+    .filter(isRecord)
+    .map((a) => {
+      const rec = a as Record<string, unknown>;
+      return {
+        address: asString(rec.address) ?? "",
+        amount: asString(rec.amount) ?? "",
+        pct: asNumber(rec.sharePercent ?? rec.pct),
+        // Null when the route could not resolve the owner.
+        owner: asString(rec.owner),
+      };
+    })
+    .filter((h) => h.address.length > 0);
+
   const mintLegacy = asString(onChain.mintAuthority);
   const freezeLegacy = asString(onChain.freezeAuthority);
   const onchain: OnChainInfo = {
@@ -522,6 +563,7 @@ export function mapLiveTokenResponse(body: unknown): MappedToken | null {
     freezeAuthorityState: mapAuthorityState(onChain.freezeAuthorityState, freezeLegacy, "Freeze"),
     supply: cleanRawSupply(onChain.supply, null, null) ?? totalSupply,
     topHolders,
+    ...(topTokenAccounts.length > 0 ? { topTokenAccounts } : {}),
   };
 
   // Structured unavailable fields, preserved from the route — never flattened.
@@ -549,6 +591,17 @@ export function mapLiveTokenResponse(body: unknown): MappedToken | null {
         "liquidity",
         "coingecko",
         "Liquidity was not reported, so the liquidity-depth and exit-impact checks could not run.",
+        true,
+        retrievedAt,
+      ),
+    );
+  }
+  if (!Array.isArray(onChain.topTokenAccounts)) {
+    unavailableFields.push(
+      makeUnavailableField(
+        "topTokenAccounts",
+        "solana-rpc",
+        "Raw token-account data was not returned, so the account-level concentration view could not be computed.",
         true,
         retrievedAt,
       ),
@@ -584,6 +637,78 @@ export function mapLiveChartResponse(body: unknown): ChartPoint[] {
       .sort((a, b) => a.t - b.t);
   }
   return [];
+}
+
+/** Parse a [{ t, value }] series, dropping malformed points, oldest first. */
+function asSeriesPointArray(value: unknown): SeriesPoint[] {
+  if (!Array.isArray(value)) return [];
+  const points: SeriesPoint[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    const t = asNumber(entry.t);
+    const v = asNumber(entry.value);
+    if (t == null || v == null || !Number.isFinite(t) || !Number.isFinite(v) || v < 0) continue;
+    points.push({ t, value: v });
+  }
+  points.sort((a, b) => a.t - b.t);
+  return points;
+}
+
+/**
+ * Mapped `poolHistory` block from the chart route
+ * (GET /api/chart?include=pools), built on `getTokenPoolHistory` in
+ * the CoinGecko layer: top pools with current reserve snapshots plus
+ * real per-pool daily volume history. Liquidity history is never
+ * present — the API exposes only current reserves — so the reason is
+ * carried through instead of a fabricated series.
+ */
+export interface MappedPoolHistory {
+  pools: PoolSnapshot[];
+  /** Token-level daily volume: per-pool volumes summed on common timestamps. */
+  volumeSeries: SeriesPoint[];
+  poolsFetchedAt: string;
+  /** Why no liquidity history exists (null only if the route gave no reason). */
+  liquidityReason: string | null;
+}
+
+export function mapLivePoolHistory(body: unknown): MappedPoolHistory | null {
+  if (!isRecord(body) || !isRecord(body.poolHistory)) return null;
+  const ph = body.poolHistory as Record<string, unknown>;
+  const poolsRaw = Array.isArray(ph.pools) ? ph.pools : [];
+  const volumeBlock = isRecord(ph.volume) ? (ph.volume as Record<string, unknown>) : {};
+  const perPoolRaw = Array.isArray(volumeBlock.perPool) ? volumeBlock.perPool : [];
+  const volumeByPool = new Map<string, SeriesPoint[]>();
+  for (const entry of perPoolRaw) {
+    if (!isRecord(entry)) continue;
+    const addr = asString(entry.poolAddress);
+    if (!addr) continue;
+    volumeByPool.set(addr, asSeriesPointArray(entry.points));
+  }
+  const pools: PoolSnapshot[] = [];
+  for (const row of poolsRaw) {
+    if (!isRecord(row)) continue;
+    const address = asString(row.address);
+    if (!address) continue;
+    const name = asString(row.name);
+    const sourceUrl = asString(row.sourceUrl);
+    const volumeSeries = volumeByPool.get(address);
+    pools.push({
+      poolAddress: address,
+      dexId: asString(row.dexId),
+      ...(name !== null ? { name } : {}),
+      reserveUsd: asNumber(row.reserveUsd),
+      feePct: asNumber(row.feePct),
+      volume24hUsd: asNumber(row.volume24hUsd),
+      ...(volumeSeries !== undefined ? { volumeSeries } : {}),
+      ...(sourceUrl !== null ? { sourceUrl } : {}),
+    });
+  }
+  const aggregated = asSeriesPointArray(volumeBlock.aggregated);
+  const liquidityBlock = isRecord(ph.liquidity) ? (ph.liquidity as Record<string, unknown>) : {};
+  const liquidityReason = asString(liquidityBlock.reason);
+  const poolsFetchedAt =
+    asString(ph.poolsFetchedAt) ?? asString(ph.fetchedAt) ?? new Date().toISOString();
+  return { pools, volumeSeries: aggregated, poolsFetchedAt, liquidityReason };
 }
 
 /** Map the live /api/evidence response ({ items: [{ label, displayValue, source: { url } }] }) — or the contract shape. */
@@ -708,7 +833,7 @@ export async function fetchInvestigationResult(
   const { token, onchain, unavailableFields } = mapped;
 
   const [chartRes, evidenceRes] = await Promise.allSettled([
-    fetchJson<unknown>(`/api/chart?address=${encodeURIComponent(token.address)}`),
+    fetchJson<unknown>(`/api/chart?address=${encodeURIComponent(token.address)}&include=pools`),
     fetchJson<unknown>(`/api/evidence?address=${encodeURIComponent(token.address)}`),
   ]);
 
@@ -720,6 +845,97 @@ export async function fetchInvestigationResult(
         "chart",
         "chart-route",
         `Price history could not be loaded: ${chartRes.reason instanceof Error ? chartRes.reason.message : "chart route failed"}`,
+        true,
+        fetchedAt,
+      ),
+    );
+  }
+  // Pool history rides on the chart response (?include=pools): the
+  // aggregated per-pool volume becomes the daily volume series, the
+  // pool snapshots feed the pool-aware detectors, and the liquidity
+  // series stays null — no liquidity history exists (see the
+  // structured reason recorded below), so it is never fabricated.
+  let volumeSeries: SeriesPoint[] | null = null;
+  const liquiditySeries: SeriesPoint[] | null = null; // No liquidity history exists (see below); never fabricated.
+  let pools: PoolSnapshot[] | null = null;
+  let poolsFetchedAt: string | null = null;
+  if (chartRes.status === "fulfilled") {
+    const poolHistory = mapLivePoolHistory(chartRes.value);
+    if (poolHistory !== null) {
+      poolsFetchedAt = poolHistory.poolsFetchedAt;
+      if (poolHistory.pools.length > 0) {
+        pools = poolHistory.pools;
+      } else {
+        allUnavailableFields.push(
+          makeUnavailableField(
+            "poolHistory",
+            "chart-route",
+            "The chart route returned no pools for this token, so the pool-aware exit estimate and migration analysis could not run.",
+            true,
+            fetchedAt,
+          ),
+        );
+      }
+      if (poolHistory.volumeSeries.length > 0) {
+        volumeSeries = poolHistory.volumeSeries;
+      } else {
+        allUnavailableFields.push(
+          makeUnavailableField(
+            "volumeSeries",
+            "chart-route",
+            "The chart route returned pool history but no aggregated volume series, so the volume checks could not run on a daily series.",
+            true,
+            fetchedAt,
+          ),
+        );
+      }
+      allUnavailableFields.push(
+        makeUnavailableField(
+          "liquiditySeries",
+          "coingecko",
+          poolHistory.liquidityReason ?? LIQUIDITY_HISTORY_REASON,
+          false,
+          fetchedAt,
+        ),
+      );
+    } else {
+      allUnavailableFields.push(
+        makeUnavailableField(
+          "poolHistory",
+          "chart-route",
+          "The chart route did not return per-pool history, so the pool-aware exit estimate and migration analysis could not run.",
+          true,
+          fetchedAt,
+        ),
+        makeUnavailableField(
+          "volumeSeries",
+          "chart-route",
+          "No daily volume series was returned, so the volume checks could not run on a daily series.",
+          true,
+          fetchedAt,
+        ),
+        makeUnavailableField(
+          "liquiditySeries",
+          "coingecko",
+          LIQUIDITY_HISTORY_REASON,
+          false,
+          fetchedAt,
+        ),
+      );
+    }
+  } else {
+    allUnavailableFields.push(
+      makeUnavailableField(
+        "volumeSeries",
+        "chart-route",
+        "Price history could not be loaded, so no daily volume series was available.",
+        true,
+        fetchedAt,
+      ),
+      makeUnavailableField(
+        "liquiditySeries",
+        "chart-route",
+        "Price history could not be loaded, so no liquidity history was available.",
         true,
         fetchedAt,
       ),
@@ -756,8 +972,10 @@ export async function fetchInvestigationResult(
     token,
     chart,
     onchain,
-    volumeSeries: null,
-    liquiditySeries: null,
+    volumeSeries,
+    liquiditySeries,
+    pools,
+    poolsFetchedAt,
     evidence: finalEvidence,
     routeUnavailable: allUnavailableFields.map((f) => f.reason),
     unavailableFields: allUnavailableFields,
