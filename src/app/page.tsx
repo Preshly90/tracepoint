@@ -36,7 +36,7 @@ export default function Home() {
         <div aria-hidden="true" className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-accent-500/60 to-transparent" />
         <div className="relative mx-auto w-full max-w-6xl px-4 pt-14 pb-12 sm:px-6 sm:pt-20 sm:pb-16">
           <div className="flex flex-wrap items-center gap-2">
-            <Chip tone="accent">Long Tail Hackathon · AI Agents</Chip>
+            <Chip tone="accent">Long Tail Hackathon · Analytics, Data &amp; Media</Chip>
             <Chip>Solana</Chip>
             <Chip>Data by CoinGecko API</Chip>
           </div>
@@ -191,7 +191,7 @@ export default function Home() {
         </div>
         <p className="mt-6 text-center text-xs text-mist-600">
           Data by CoinGecko API · Built for the Long Tail Hackathon (Superteam
-          Earn × CoinGecko) · AI Agents track
+          Earn × CoinGecko) · Analytics, Data &amp; Media track
         </p>
       </section>
     </div>

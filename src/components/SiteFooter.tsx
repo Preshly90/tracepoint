@@ -36,7 +36,7 @@ export function SiteFooter() {
           </span>
           <p className="py-1 text-mist-300">Data by CoinGecko API</p>
           <p className="py-1 text-mist-500">
-            Long Tail Hackathon · AI Agents track
+            Long Tail Hackathon · Analytics, Data &amp; Media track
           </p>
           <p className="py-1 text-mist-500">Solana · December 2026</p>
         </div>
