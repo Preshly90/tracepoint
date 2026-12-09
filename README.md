@@ -44,18 +44,34 @@ All four milestones are integrated and deployed:
   against the on-chain memo. Anchoring proves a fingerprint was
   recorded on-chain at a particular time; it does not prove every
   analytical conclusion in the memo is true.
+- **Dec 9 upgrades — classification, reliability, depth,
+  differentiation, product, presentation:** address classification
+  (wallet / program / SPL or Token-2022 mint / token account / PDA /
+  unknown) at the investigation entry point; authority states
+  (active / revoked / unknown — never revoked on a failed lookup);
+  owner-attributed top holders; structured unavailable-data reasons;
+  coverage-aware verdicts (adequate / partial / insufficient);
+  explicit demo mode (a failed real lookup is an error, never silent
+  fixture data); per-pool volume history and pool-aware exit
+  simulation; liquidity migration intelligence, incident
+  reconstruction and per-finding confidence; shareable reports with
+  stable public links, JSON export, public verification page, token
+  comparison and watchlists; six workspaces (Overview, Liquidity
+  Intelligence, Market Reconstruction, Wallet Intelligence,
+  Investigation Reports, Proof & Verification).
 
-**Tests: 110/110 pass; TypeScript, lint and production build green.**
+**Tests: 394/394 pass; TypeScript, lint and production build green.**
 
 ## Known limitations
 
-- **Top-holders data is currently unavailable on the live site:** the
-  public Solana RPC returns 403 from Vercel, so the top-holders
-  sub-field shows as unavailable. The app discloses this itself, and
-  the holder-authority detector reports the gap instead of running on
-  missing data. The fix is ready in code: set `SOLANA_RPC_URL` to a
-  dedicated endpoint (e.g. Helius) and it is tried first, with the
-  public endpoints as fallback.
+- **Top-holders data works on the live site for normal tokens** via
+  a dedicated Helius RPC (`SOLANA_RPC_URL`, tried first with public
+  endpoints as fallback; verified live: PYTH top 10 holders, 45.6%
+  top-10 share). For mega-tokens with millions of holders (USDC,
+  wSOL) the RPC refuses the call, so top-holders still shows as
+  unavailable for those — the app discloses this itself, and the
+  holder-authority detector reports the gap instead of running on
+  missing data.
 - **The live devnet anchor is not yet demonstrated:** the fingerprint
   + verification flow is delivered and working; the remaining step is
   a live on-chain anchor transaction, blocked on Solana faucet funding
