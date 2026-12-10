@@ -11,7 +11,7 @@ const HOW_IT_WORKS = [
   {
     step: "02",
     title: "Investigate",
-    body: "The agent reads price, liquidity, holder and trading patterns and assembles a due-diligence memo — every claim linked to its source.",
+    body: "The engine reads price, liquidity, holder and trading patterns and assembles a due-diligence memo — every claim linked to its source.",
   },
   {
     step: "03",
