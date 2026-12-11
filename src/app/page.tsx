@@ -48,7 +48,7 @@ export default function Home() {
           </h1>
 
           <p className="mt-5 max-w-2xl text-base leading-relaxed text-mist-300 sm:text-lg">
-            TRACEPOINT is a token due-diligence agent for Solana. Paste an
+            TRACEPOINT is a token due-diligence platform for Solana. Paste an
             address or a ticker and get a sourced forensic memo — live market
             data, holder and liquidity signals, and evidence you can verify,
             instead of vibes from a timeline.
