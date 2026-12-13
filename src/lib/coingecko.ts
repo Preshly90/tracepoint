@@ -19,17 +19,22 @@ import type {
 } from "./types";
 import type { SeriesPoint } from "./signals/types";
 import { aggregatePoolVolumeSeries } from "./history";
+import { BoundedCache } from "./rate-limit";
 
 export const COINGECKO_ATTRIBUTION = "Data by CoinGecko API";
 export const COINGECKO_PRO_BASE = "https://pro-api.coingecko.com/api/v3";
 const CACHE_TTL_MS = 60_000;
+/** Hard bound on cached responses; least-recently-used entries evict. */
+const CACHE_MAX_ENTRIES = 500;
 
 export type CoinGeckoErrorKind =
   | "not-found"
   | "unavailable"
   | "rate-limited"
   | "unauthorized"
-  | "bad-request";
+  | "bad-request"
+  | "timeout"
+  | "malformed-response";
 
 export class CoinGeckoError extends Error {
   kind: CoinGeckoErrorKind;
@@ -73,12 +78,16 @@ export function clearCoinGeckoCache(): void {
   cache.clear();
 }
 
-interface CacheEntry {
-  data: unknown;
-  expiresAt: number;
-}
-
-const cache = new Map<string, CacheEntry>();
+/**
+ * Bounded LRU/TTL cache. Keys are the full request URL (endpoint +
+ * token/pool identity + query parameters, normalised by construction
+ * at each call site); the API key travels in a header only and never
+ * appears in a key, log, or error.
+ */
+const cache = new BoundedCache<unknown>({
+  maxEntries: CACHE_MAX_ENTRIES,
+  defaultTtlMs: CACHE_TTL_MS,
+});
 
 function getApiKey(): string {
   if (typeof window !== "undefined") {
@@ -121,7 +130,7 @@ async function cgFetch<T>(path: string): Promise<T> {
   const url = `${COINGECKO_PRO_BASE}${path}`;
 
   const hit = cache.get(url);
-  if (hit && hit.expiresAt > Date.now()) return hit.data as T;
+  if (hit) return hit.value as T;
 
   let res: Response;
   try {
@@ -130,16 +139,21 @@ async function cgFetch<T>(path: string): Promise<T> {
         "x-cg-pro-api-key": key,
         accept: "application/json",
       },
-      // Never let Next cache upstream data; our own 60s Map is the cache.
+      // Never let Next cache upstream data; our bounded cache is the cache.
       cache: "no-store",
       // A hung upstream must never hang the route: 15s then unavailable.
       signal: AbortSignal.timeout(15_000),
     });
   } catch (err) {
+    const timedOut =
+      err instanceof Error &&
+      (err.name === "TimeoutError" || err.name === "AbortError");
     throw new CoinGeckoError(
-      "unavailable",
-      502,
-      `CoinGecko request failed: ${err instanceof Error ? err.message : "network error"}`,
+      timedOut ? "timeout" : "unavailable",
+      timedOut ? 504 : 502,
+      timedOut
+        ? "CoinGecko request timed out after 15 seconds."
+        : `CoinGecko request failed: ${err instanceof Error ? err.message : "network error"}`,
     );
   }
 
@@ -177,8 +191,17 @@ async function cgFetch<T>(path: string): Promise<T> {
     );
   }
 
-  const data = (await res.json()) as T;
-  cache.set(url, { data, expiresAt: Date.now() + CACHE_TTL_MS });
+  let data: T;
+  try {
+    data = (await res.json()) as T;
+  } catch {
+    throw new CoinGeckoError(
+      "malformed-response",
+      502,
+      "CoinGecko returned a malformed (non-JSON) response.",
+    );
+  }
+  cache.set(url, data);
   return data;
 }
 

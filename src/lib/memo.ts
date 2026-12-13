@@ -263,7 +263,7 @@ export function buildMemo(input: BuildMemoInput): Memo {
       .sort((a, b) => (b.pct ?? 0) - (a.pct ?? 0))[0];
     holderParagraphs.push(
       top1
-        ? `The largest holder controls ${fmtPct(top1.pct)} of supply; the top 5 together control ${fmtPct(top5Pct)}. Concentration is a structural fact about the token — who those wallets are matters more than the percentages.`
+        ? `Within the sampled top 10 token accounts, aggregated by resolved owner, the largest holder controls ${fmtPct(top1.pct)} of supply and the top 5 together control ${fmtPct(top5Pct)}. A wallet may hold further accounts outside the sample, so this is not a complete holder ranking. Concentration is a structural fact about the token — who those wallets are matters more than the percentages.`
         : "Holder balances were available without percentage-of-supply figures, so concentration could not be measured.",
     );
   }
@@ -325,7 +325,7 @@ export function buildMemo(input: BuildMemoInput): Memo {
         { label: "Mint authority", value: authorityFigure(mintState), sourceUrl: solscan },
         { label: "Freeze authority", value: authorityFigure(freezeState), sourceUrl: solscan },
         {
-          label: "Top 5 holders combined",
+          label: "Top 5 sampled holders combined",
           value: topHolders.length === 0 ? "unavailable" : fmtPct(top5Pct),
           sourceUrl: solscan,
         },

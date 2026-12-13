@@ -20,7 +20,10 @@ export type ApiErrorKind =
   | "bad-request"
   | "rate-limited"
   | "unauthorized"
-  | "invalid-address";
+  | "invalid-address"
+  | "unsupported-account"
+  | "timeout"
+  | "malformed-response";
 
 /** Error body returned by every API route. */
 export interface ApiErrorBody {
@@ -55,6 +58,9 @@ export function toApiErrorBody(err: unknown): ApiErrorBody {
       "rate-limited",
       "unauthorized",
       "invalid-address",
+      "unsupported-account",
+      "timeout",
+      "malformed-response",
     ];
     if (typeof e.kind === "string" && kinds.includes(e.kind as ApiErrorKind)) {
       return {
@@ -316,6 +322,13 @@ export interface EvidenceItem {
   source: SourceRef;
   /** Extra context, e.g. what the figure means. */
   note?: string;
+  /**
+   * Provider that produced this figure (roadmap §3.4), e.g.
+   * "coingecko-onchain" | "solana-rpc". Absent on legacy payloads.
+   */
+  provider?: string;
+  /** ISO retrieval time for this item. Absent on legacy payloads. */
+  retrievedAt?: string;
 }
 
 /** Response of `GET /api/evidence?address=`. */

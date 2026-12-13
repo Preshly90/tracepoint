@@ -485,6 +485,11 @@ export function runAllSignals(input: SignalInput): RunAllSignalsResult {
     return {
       checkId,
       ran,
+      outcome: !ran
+        ? ("not-enough-data" as const)
+        : result.findings.length > 0
+          ? ("detected" as const)
+          : ("not-detected" as const),
       ...(ran
         ? {}
         : {

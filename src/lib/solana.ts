@@ -31,7 +31,13 @@ import {
   revokedAuthority,
 } from "./types";
 
-export type SolanaErrorKind = "not-found" | "unavailable" | "invalid-address";
+export type SolanaErrorKind =
+  | "not-found"
+  | "unavailable"
+  | "invalid-address"
+  | "unsupported-account"
+  | "timeout"
+  | "malformed-response";
 
 export class SolanaError extends Error {
   kind: SolanaErrorKind;
@@ -88,6 +94,33 @@ export function isValidPublicKey(value: string): boolean {
   }
 }
 
+/**
+ * Strict transaction-signature validation: base58 that decodes to
+ * exactly 64 bytes. Checked before any RPC call so a mistyped or
+ * truncated signature is a clean 400, not an upstream lookup.
+ */
+export function isValidSignature(value: string): boolean {
+  if (value.length === 0 || value.length > 128) return false;
+  if (!/^[1-9A-HJ-NP-Za-km-z]+$/.test(value)) return false;
+  try {
+    return bs58.decode(value).length === 64;
+  } catch {
+    return false;
+  }
+}
+
+/** Canonical SPL Token program. */
+export const SPL_TOKEN_PROGRAM_ID =
+  "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+/** Canonical Token-2022 program. */
+export const TOKEN_2022_PROGRAM_ID =
+  "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+
+/** True only for the two token programs whose mint layout we parse. */
+export function isSupportedMintProgram(owner: string): boolean {
+  return owner === SPL_TOKEN_PROGRAM_ID || owner === TOKEN_2022_PROGRAM_ID;
+}
+
 export function solscanTokenSource(address: string): SourceRef {
   return {
     label: "Solana RPC (via Solscan)",
@@ -123,23 +156,32 @@ export interface MintInfo {
   supply: string;
   decimals: number;
   isInitialized: boolean;
+  /**
+   * Owning token program, verified by `getMintInfo` against the
+   * canonical SPL Token / Token-2022 program IDs. Null when the info
+   * came from a bare layout parse with no owner evidence.
+   */
+  programId: string | null;
 }
 
 /**
  * Parse the 82-byte SPL Token mint account layout.
  * Returns null when the data is not a mint account. The authority
- * option fields must be exactly 0 (revoked) or 1 (active); any other
- * value is malformed data, not a revoked authority — it also returns
- * null, so a corrupt read is never rendered as "revoked".
+ * option fields must be exactly 0 (revoked) or 1 (active) and the
+ * initialized flag exactly 0 or 1; any other value is malformed data,
+ * not a revoked authority — it also returns null, so a corrupt read
+ * is never rendered as "revoked".
  */
 export function parseMintAccount(data: Uint8Array): MintInfo | null {
   if (data.length < 82) return null;
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const mintAuthorityOption = view.getUint32(0, true);
   const freezeAuthorityOption = view.getUint32(46, true);
+  const initializedFlag = view.getUint8(45);
   if (
     (mintAuthorityOption !== 0 && mintAuthorityOption !== 1) ||
-    (freezeAuthorityOption !== 0 && freezeAuthorityOption !== 1)
+    (freezeAuthorityOption !== 0 && freezeAuthorityOption !== 1) ||
+    (initializedFlag !== 0 && initializedFlag !== 1)
   ) {
     return null;
   }
@@ -155,7 +197,8 @@ export function parseMintAccount(data: Uint8Array): MintInfo | null {
         : null,
     supply: supply.toString(),
     decimals: view.getUint8(44),
-    isInitialized: view.getUint8(45) === 1,
+    isInitialized: initializedFlag === 1,
+    programId: null,
   };
 }
 
@@ -170,6 +213,7 @@ async function rpcCall<T>(
   params: unknown[],
 ): Promise<T> {
   let lastError: Error | null = null;
+  let lastFailure: "timeout" | "malformed-response" | null = null;
   for (const endpoint of getRpcEndpoints()) {
     let res: Response;
     try {
@@ -182,10 +226,15 @@ async function rpcCall<T>(
         signal: AbortSignal.timeout(15_000),
       });
     } catch (err) {
+      const timedOut =
+        err instanceof Error &&
+        (err.name === "TimeoutError" || err.name === "AbortError");
+      lastFailure = timedOut ? "timeout" : null;
       lastError = err instanceof Error ? err : new Error("network error");
       continue; // transport failure: try the fallback endpoint
     }
     if (res.status === 403 || res.status === 429 || res.status >= 500) {
+      lastFailure = null;
       lastError = new Error(`Solana RPC HTTP ${res.status}`);
       continue; // try the next endpoint (public endpoints 403 from Vercel)
     }
@@ -196,11 +245,21 @@ async function rpcCall<T>(
         `Solana RPC returned HTTP ${res.status}.`,
       );
     }
-    const body = (await res.json()) as RpcResponse<T>;
+    let body: RpcResponse<T>;
+    try {
+      body = (await res.json()) as RpcResponse<T>;
+    } catch {
+      // A 200 with a non-JSON body is a malformed provider response;
+      // try the next endpoint before giving up.
+      lastFailure = "malformed-response";
+      lastError = new Error("Solana RPC returned a malformed (non-JSON) response.");
+      continue;
+    }
     if (body.error) {
       // Per-method rate limiting on the public endpoints arrives as a
       // JSON-RPC error with HTTP 200 — retry it on the next endpoint.
       if (body.error.code === 429) {
+        lastFailure = null;
         lastError = new Error(
           `Solana RPC rate-limited: ${body.error.message ?? "too many requests"}`,
         );
@@ -214,18 +273,44 @@ async function rpcCall<T>(
     }
     if (body.result === undefined) {
       throw new SolanaError(
-        "unavailable",
+        "malformed-response",
         502,
         "Solana RPC returned no result.",
       );
     }
     return body.result;
   }
+  if (lastFailure === "timeout") {
+    throw new SolanaError(
+      "timeout",
+      504,
+      `Solana RPC timed out on every endpoint: ${lastError?.message ?? "unknown error"}`,
+    );
+  }
+  if (lastFailure === "malformed-response") {
+    throw new SolanaError(
+      "malformed-response",
+      502,
+      lastError?.message ?? "Solana RPC returned a malformed response.",
+    );
+  }
   throw new SolanaError(
     "unavailable",
     502,
     `Solana RPC unreachable: ${lastError?.message ?? "unknown error"}`,
   );
+}
+
+/**
+ * Shared Solana JSON-RPC call with endpoint fall-through. Exported
+ * for sibling modules (classification, transaction reconstruction)
+ * so endpoint order and failure handling stay in one place.
+ */
+export async function solanaRpcCall<T>(
+  method: string,
+  params: unknown[],
+): Promise<T> {
+  return rpcCall<T>(method, params);
 }
 
 function assertAddress(address: string): void {
@@ -282,12 +367,21 @@ export async function getTokenSupply(
 interface GetAccountInfoResult {
   value?: {
     data?: [string, string] | null;
+    owner?: unknown;
+    executable?: unknown;
+    lamports?: unknown;
   } | null;
 }
 
 /**
- * Mint / freeze authority for a token mint. Throws `not-found` when
- * the address has no account on Solana.
+ * Mint / freeze authority for a token mint. The account's owning
+ * program is captured from `getAccountInfo` and validated BEFORE the
+ * layout is parsed: only the canonical SPL Token and Token-2022
+ * programs are accepted, so a mint-shaped byte layout owned by some
+ * other program is never accepted as a genuine mint. Throws
+ * `not-found` when the address has no account on Solana, and
+ * `unsupported-account` when the account exists but is not a
+ * supported token mint.
  */
 export async function getMintInfo(address: string): Promise<MintInfo> {
   assertAddress(address);
@@ -295,24 +389,42 @@ export async function getMintInfo(address: string): Promise<MintInfo> {
     address,
     { encoding: "base64" },
   ]);
-  const encoded = result.value?.data?.[0];
-  if (!encoded) {
+  const account = result.value;
+  if (!account) {
     throw new SolanaError(
       "not-found",
       404,
       "No account found for this address on Solana.",
     );
   }
+  const owner = typeof account.owner === "string" ? account.owner : null;
+  if (owner === null || !isSupportedMintProgram(owner)) {
+    throw new SolanaError(
+      "unsupported-account",
+      422,
+      owner === null
+        ? "This account's owning program could not be verified, so it cannot be accepted as a token mint."
+        : `This account is owned by program ${owner}, not the SPL Token or Token-2022 program, so it is not a supported token mint.`,
+    );
+  }
+  const encoded = account.data?.[0];
+  if (!encoded) {
+    throw new SolanaError(
+      "unsupported-account",
+      422,
+      "This token-program account carries no mint data.",
+    );
+  }
   const bytes = Buffer.from(encoded, "base64");
   const mint = parseMintAccount(bytes);
   if (!mint) {
     throw new SolanaError(
-      "not-found",
-      404,
-      "This account is not a token mint.",
+      "unsupported-account",
+      422,
+      "This token-program account does not parse as a mint (truncated data or malformed option/initialized flags).",
     );
   }
-  return mint;
+  return { ...mint, programId: owner };
 }
 
 export interface LargestAccount {

@@ -6,6 +6,7 @@ import type { RunAllSignalsResult } from "@/lib/signals/index";
 import type { AuthorityState } from "@/lib/types";
 import { fmtPct } from "@/lib/signals/util";
 import { topHoldersShare } from "@/lib/infographics";
+import { buildRelationships } from "@/lib/relationships";
 import { HolderDonut } from "@/components/infographics";
 import { Chip, EmptyState, SectionCard } from "@/components/ui";
 import { DataStateLabel } from "@/components/DataStateLabel";
@@ -86,6 +87,21 @@ export function WalletWorkspace({ data }: WorkspaceProps) {
     .reduce((sum, h) => sum + (h.pct ?? 0), 0);
   const owners = holders.filter((h) => h.attribution === "owner").length;
   const unattributed = holders.filter((h) => h.attribution !== "owner").length;
+  // Sample metadata: the metric covers the sampled top 10 token
+  // accounts only. Sample size and owner-attribution success rate are
+  // shown so the concentration figure is never read as a complete
+  // holder ranking.
+  const sampledAccounts = holders.reduce(
+    (sum, h) => sum + (h.tokenAccounts?.length ?? 1),
+    0,
+  );
+  const attributedAccounts = holders
+    .filter((h) => h.attribution === "owner")
+    .reduce((sum, h) => sum + (h.tokenAccounts?.length ?? 1), 0);
+  const attributionRate =
+    sampledAccounts > 0
+      ? Math.round((attributedAccounts / sampledAccounts) * 100)
+      : null;
 
   return (
     <div className="flex flex-col gap-5">
@@ -121,10 +137,10 @@ export function WalletWorkspace({ data }: WorkspaceProps) {
 
       <SectionCard
         title="Holder concentration"
-        description="Owner-level concentration: top holders aggregated by beneficial owner where the owner could be resolved."
+        description="Owner concentration among the sampled top 10 token accounts, aggregated by beneficial owner where the owner could be resolved. A wallet may hold further accounts outside the sample, so this is not a complete holder ranking."
         action={
           topShare != null ? (
-            <Chip tone="accent">Top 10: {topShare.toFixed(1)}%</Chip>
+            <Chip tone="accent">Sampled top 10: {topShare.toFixed(1)}%</Chip>
           ) : (
             <DataStateLabel state="unavailable" retrievedAt={data.fetchedAt} />
           )
@@ -140,7 +156,7 @@ export function WalletWorkspace({ data }: WorkspaceProps) {
             <HolderDonut holders={holders} />
             <dl className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
               <div className="rounded-xl border border-ink-700 bg-ink-850 px-4 py-3">
-                <dt className="text-xs text-mist-500">Top 5 combined</dt>
+                <dt className="text-xs text-mist-500">Top 5 of sample combined</dt>
                 <dd className="mt-1 font-mono text-sm font-semibold text-mist-50">
                   {fmtPct(top5)}
                 </dd>
@@ -157,6 +173,26 @@ export function WalletWorkspace({ data }: WorkspaceProps) {
                   {unattributed}
                 </dd>
               </div>
+              <div className="rounded-xl border border-ink-700 bg-ink-850 px-4 py-3">
+                <dt className="text-xs text-mist-500">Token accounts sampled</dt>
+                <dd className="mt-1 font-mono text-sm font-semibold text-mist-50">
+                  {sampledAccounts}
+                </dd>
+              </div>
+              <div className="rounded-xl border border-ink-700 bg-ink-850 px-4 py-3">
+                <dt className="text-xs text-mist-500">Owner attribution</dt>
+                <dd className="mt-1 font-mono text-sm font-semibold text-mist-50">
+                  {attributionRate === null
+                    ? "unavailable"
+                    : `${attributedAccounts} of ${sampledAccounts} (${attributionRate}%)`}
+                </dd>
+              </div>
+              <div className="rounded-xl border border-ink-700 bg-ink-850 px-4 py-3">
+                <dt className="text-xs text-mist-500">Share of supply in sample</dt>
+                <dd className="mt-1 font-mono text-sm font-semibold text-mist-50">
+                  {topShare != null ? fmtPct(topShare) : "unavailable"}
+                </dd>
+              </div>
             </dl>
           </>
         )}
@@ -164,7 +200,7 @@ export function WalletWorkspace({ data }: WorkspaceProps) {
 
       <SectionCard
         title="Holder attribution"
-        description="Each top holder, labelled as a resolved owner wallet or as a raw token account whose owner could not be resolved. Never assume a row is a wallet without checking its attribution."
+        description="Each entry from the sampled top 10 token accounts, labelled as a resolved owner wallet or as a raw token account whose owner could not be resolved. Never assume a row is a wallet without checking its attribution."
       >
         {holders.length === 0 ? (
           <EmptyState
@@ -210,6 +246,67 @@ export function WalletWorkspace({ data }: WorkspaceProps) {
             })}
           </ol>
         )}
+      </SectionCard>
+
+      <SectionCard
+        title="Relationships"
+        description="Evidence-labelled connections between this token, its authorities, sampled owners and pools. Each edge names the evidence behind it — nothing is inferred from address patterns."
+      >
+        {(() => {
+          const edges = buildRelationships({
+            mint: data.token.address,
+            onchain,
+            pools: data.pools,
+            fetchedAt: data.fetchedAt,
+            solscanUrl: data.token.sourceUrls["solscan"],
+          });
+          if (edges.length === 0) {
+            return (
+              <EmptyState
+                title="No relationships recorded"
+                body="No authority, owner or pool evidence was available to build relationship edges from."
+              />
+            );
+          }
+          return (
+            <ul className="flex flex-col gap-2">
+              {edges.map((edge, i) => (
+                <li
+                  key={i}
+                  className="rounded-xl border border-ink-700 bg-ink-850 px-4 py-3"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Chip tone="info">{edge.kind}</Chip>
+                    <p className="text-sm leading-relaxed text-mist-200">
+                      {edge.label}
+                    </p>
+                  </div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-mist-500">
+                    Evidence: {edge.evidence} Observed{" "}
+                    {new Date(edge.observedAt).toLocaleString("en-GB")}.
+                    {edge.sourceUrl ? (
+                      <>
+                        {" "}
+                        <a
+                          href={edge.sourceUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline decoration-ink-500 underline-offset-2 hover:text-accent-300"
+                        >
+                          Source
+                        </a>
+                        .
+                      </>
+                    ) : null}
+                  </p>
+                  <p className="mt-1 font-mono text-[11px] break-all text-mist-600">
+                    {edge.from} → {edge.to}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          );
+        })()}
       </SectionCard>
     </div>
   );

@@ -146,7 +146,7 @@ export function ComparePanel({
       </div>
       <p className="mt-4 text-xs leading-relaxed text-mist-500">
         Pool distribution comes from the top pools reporting reserves for
-        each token. Concentration is the combined top-5 holder share. A
+        each token. Concentration is the combined share of the top 5 entries in the sampled top 10 token accounts, aggregated by owner where resolved — not a complete holder ranking. A
         comparison proves nothing about which token is safer — it only
         lays the observed figures side by side.
       </p>

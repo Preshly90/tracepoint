@@ -132,7 +132,9 @@ test("a hung upstream aborts after the timeout instead of hanging the route", as
   const start = Date.now();
   await assert.rejects(getOnchainToken("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"), (err: unknown) => {
     assert.ok(err instanceof CoinGeckoError);
-    assert.equal(err.kind, "unavailable");
+    // Stable provider-failure code for a timeout (roadmap §3.4).
+    assert.equal(err.kind, "timeout");
+    assert.equal(err.status, 504);
     return true;
   });
   // Must fail in ~15s (the timeout), not hang indefinitely.

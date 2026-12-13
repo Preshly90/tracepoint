@@ -140,18 +140,24 @@ export function OverviewWorkspace({
             : " — every check ran."}
         </p>
         <dl className="mt-4 flex flex-col gap-2">
-          {coverage.checks.map((c) => (
-            <div key={c.checkId} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-              <dt className="font-mono text-mist-300">{c.checkId}</dt>
-              <dd>
-                {c.ran ? (
-                  <Chip tone="ok">Ran</Chip>
-                ) : (
-                  <Chip tone="bad">Did not run</Chip>
-                )}
-              </dd>
-            </div>
-          ))}
+          {coverage.checks.map((c) => {
+            const outcome =
+              c.outcome ?? (c.ran ? "not-detected" : "not-enough-data");
+            return (
+              <div key={c.checkId} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+                <dt className="font-mono text-mist-300">{c.checkId}</dt>
+                <dd>
+                  {outcome === "detected" ? (
+                    <Chip tone="warn">Detected</Chip>
+                  ) : outcome === "not-detected" ? (
+                    <Chip tone="ok">Not detected</Chip>
+                  ) : (
+                    <Chip tone="bad">Not enough data</Chip>
+                  )}
+                </dd>
+              </div>
+            );
+          })}
         </dl>
         {coverage.checksSkipped.length > 0 ? (
           <div className="mt-4 rounded-xl border border-dashed border-ink-600 bg-ink-850 px-4 py-3">
@@ -206,10 +212,10 @@ export function OverviewWorkspace({
 
       <SectionCard
         title="Holder concentration"
-        description="Who holds the supply: the top 10 wallets against the rest, from on-chain data."
+        description="Owner concentration among the sampled top 10 token accounts, aggregated by resolved owner wallet. A wallet may hold further accounts outside the sample, so this is not a complete holder ranking."
         action={
           topShare != null ? (
-            <Chip tone="accent">Top 10: {topShare.toFixed(1)}%</Chip>
+            <Chip tone="accent">Sampled top 10: {topShare.toFixed(1)}%</Chip>
           ) : undefined
         }
       >

@@ -21,7 +21,7 @@ import {
   getTokenPoolHistory,
   type TokenPoolHistory,
 } from "@/lib/coingecko";
-import { isBase58Address } from "@/lib/solana";
+import { isValidPublicKey } from "@/lib/solana";
 import {
   apiRateLimiter,
   BoundedCache,
@@ -71,12 +71,12 @@ export async function GET(req: NextRequest) {
       { status: 400 },
     );
   }
-  if (!isBase58Address(address)) {
+  if (!isValidPublicKey(address)) {
     return NextResponse.json(
       {
         error: {
           kind: "invalid-address",
-          message: "Not a valid Solana address (base58, 32–44 characters).",
+          message: "Not a valid Solana address (base58 public key, exactly 32 bytes when decoded).",
           status: 400,
         },
       },

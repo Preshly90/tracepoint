@@ -22,7 +22,7 @@ import {
   getOnchainToken,
   geckoTerminalTokenSource,
 } from "@/lib/coingecko";
-import { getOnChainInfo, solscanTokenSource } from "@/lib/solana";
+import { getOnChainInfo, isValidPublicKey, solscanTokenSource } from "@/lib/solana";
 import {
   apiRateLimiter,
   BoundedCache,
@@ -37,7 +37,6 @@ import {
   type EvidenceResponse,
   type UnavailableField,
 } from "@/lib/types";
-import { isBase58Address } from "@/lib/solana";
 
 /** Successful evidence responses only; keyed by mint address. */
 const evidenceCache = new BoundedCache<EvidenceResponse>({
@@ -79,12 +78,12 @@ export async function GET(req: NextRequest) {
       { status: 400 },
     );
   }
-  if (!isBase58Address(address)) {
+  if (!isValidPublicKey(address)) {
     return NextResponse.json(
       {
         error: {
           kind: "invalid-address",
-          message: "Not a valid Solana address (base58, 32–44 characters).",
+          message: "Not a valid Solana address (base58 public key, exactly 32 bytes when decoded).",
           status: 400,
         },
       },
@@ -330,17 +329,21 @@ async function buildEvidence(address: string): Promise<EvidenceResponse> {
       // An unattributed entry is a raw token account, not a verified wallet.
       const isOwner = top.attribution === "owner";
       items.push({
-        label: isOwner ? "Largest holder" : "Largest token account",
+        label: isOwner ? "Largest sampled holder" : "Largest sampled token account",
         value: top.address,
         displayValue: `${top.address.slice(0, 8)}… (${top.sharePercent === null ? "?" : `${top.sharePercent.toFixed(2)}%`} of supply)`,
         source: src,
         note: isOwner
-          ? "Largest holder by resolved owner wallet."
-          : "Owner could not be resolved, so this is the largest raw token account, not a verified wallet.",
+          ? "Largest resolved owner within the sampled top 10 token accounts."
+          : "Owner could not be resolved, so this is the largest raw token account in the sample, not a verified wallet.",
       });
     }
+    const sampleSize = o.topTokenAccounts.length;
+    const attributedCount = o.topTokenAccounts.filter(
+      (a) => a.owner !== null,
+    ).length;
     items.push({
-      label: "Top 10 holders, combined share",
+      label: "Owner concentration among sampled top 10 token accounts",
       value:
         o.topHoldersSharePercent === null
           ? null
@@ -350,18 +353,18 @@ async function buildEvidence(address: string): Promise<EvidenceResponse> {
           ? "Unavailable"
           : `${o.topHoldersSharePercent.toFixed(2)}% of supply`,
       source: src,
-      note: "Owner-aggregated where owners could be resolved.",
+      note: `Sample of the ${sampleSize} largest token accounts; owners resolved for ${attributedCount} of ${sampleSize}. Aggregated by owner where resolved. A wallet may hold further accounts outside the sample, so this is not a complete holder ranking.`,
     });
     if (
       o.topTokenAccountsSharePercent !== null &&
       o.topTokenAccountsSharePercent !== o.topHoldersSharePercent
     ) {
       items.push({
-        label: "Top 10 token accounts, combined share",
+        label: "Sampled top 10 token accounts, combined share",
         value: String(o.topTokenAccountsSharePercent),
         displayValue: `${o.topTokenAccountsSharePercent.toFixed(2)}% of supply`,
         source: src,
-        note: "Raw token-account concentration, before owner aggregation.",
+        note: "Raw token-account concentration within the sample, before owner aggregation.",
       });
     }
   } else {
@@ -374,6 +377,15 @@ async function buildEvidence(address: string): Promise<EvidenceResponse> {
         retrievedAt,
       ),
     );
+  }
+
+  // Provider/timestamp metadata per item (roadmap §3.4): every
+  // evidence block names who produced it and when it was retrieved.
+  for (const item of items) {
+    item.provider = item.source.label.toLowerCase().includes("solscan")
+      ? "solana-rpc"
+      : "coingecko-onchain";
+    item.retrievedAt = retrievedAt;
   }
 
   const body: EvidenceResponse = {

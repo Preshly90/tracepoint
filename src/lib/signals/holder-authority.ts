@@ -140,16 +140,16 @@ export function detectHolderAuthority(input: SignalInput): SignalResult {
           : "";
 
       const evidence = [
-        { label: "Largest holder", value: `${top1.address.slice(0, 8)}… — ${fmtPct(top1Pct)} of supply`, sourceUrl },
-        { label: "Top 5 holders combined", value: fmtPct(top5), sourceUrl },
-        { label: "Holders analysed", value: `${withPct.length}`, sourceUrl },
+        { label: "Largest sampled holder", value: `${top1.address.slice(0, 8)}… — ${fmtPct(top1Pct)} of supply`, sourceUrl },
+        { label: "Top 5 sampled holders combined", value: fmtPct(top5), sourceUrl },
+        { label: "Sampled entries analysed", value: `${withPct.length}`, sourceUrl },
       ];
 
       if (top1Pct > 30) {
         findings.push({
           id: "holders-top1-extreme",
           severity: "high",
-          title: "One holder controls over 30% of supply",
+          title: "One sampled holder controls over 30% of supply",
           summary: `A single ${top1Kind} holds ${fmtPct(top1Pct)} of the supply. If it sells, the price impact would be severe — and the exit-impact estimate above assumes the sale goes through the pool at all.${top1OwnerNote}`,
           evidence,
           uncertainty:
@@ -159,7 +159,7 @@ export function detectHolderAuthority(input: SignalInput): SignalResult {
         findings.push({
           id: "holders-top1-high",
           severity: "watch",
-          title: "One holder controls a large share of supply",
+          title: "One sampled holder controls a large share of supply",
           summary: `A single ${top1Kind} holds ${fmtPct(top1Pct)} of the supply — large enough that a sale would move the market.${top1OwnerNote}`,
           evidence,
           uncertainty:
@@ -171,8 +171,8 @@ export function detectHolderAuthority(input: SignalInput): SignalResult {
         findings.push({
           id: "holders-top5-extreme",
           severity: "high",
-          title: "Top 5 holders control over 70% of supply",
-          summary: `The five largest wallets together hold ${fmtPct(top5)} of supply. Ownership is highly concentrated — a small number of decisions can move this market.`,
+          title: "Top 5 sampled holders control over 70% of supply",
+          summary: `Within the sampled top 10 token accounts, aggregated by resolved owner, the five largest holders together hold ${fmtPct(top5)} of supply. Ownership is highly concentrated — a small number of decisions can move this market. A wallet may hold further accounts outside the sample.`,
           evidence,
           uncertainty:
             "Concentration alone does not prove intent. Identify the wallets (team, investors, exchanges, pools) before judging the risk.",
@@ -181,8 +181,8 @@ export function detectHolderAuthority(input: SignalInput): SignalResult {
         findings.push({
           id: "holders-top5-high",
           severity: "watch",
-          title: "Top 5 holders control over half the supply",
-          summary: `The five largest wallets together hold ${fmtPct(top5)} of supply.`,
+          title: "Top 5 sampled holders control over half the supply",
+          summary: `Within the sampled top 10 token accounts, aggregated by resolved owner, the five largest holders together hold ${fmtPct(top5)} of supply. A wallet may hold further accounts outside the sample.`,
           evidence,
           uncertainty:
             "Over-half concentration is common in young tokens. Identify the wallets before judging the risk.",

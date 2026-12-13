@@ -28,9 +28,11 @@ const DONUT_RADIUS = 80;
 const DONUT_CIRCUMFERENCE = 2 * Math.PI * DONUT_RADIUS;
 
 /**
- * Holder concentration donut: top-10 holders' share of supply against the
- * rest, with the top holder rows beside it. All percentages come from the
- * on-chain top-holder list; nothing is estimated here.
+ * Holder concentration donut: owner concentration among the sampled
+ * top 10 token accounts against the rest of supply, with the sampled
+ * rows beside it. The sample is the 10 largest token accounts
+ * aggregated by resolved owner — not a complete holder ranking.
+ * Nothing is estimated here.
  */
 export function HolderDonut({ holders }: { holders: HolderInfo[] }) {
   const gradientId = useId();
@@ -65,7 +67,7 @@ export function HolderDonut({ holders }: { holders: HolderInfo[] }) {
           viewBox="0 0 200 200"
           className="w-full"
           role="img"
-          aria-label={`Top 10 holders control ${sharePct.toFixed(1)} percent of supply`}
+          aria-label={`Owners of the sampled top 10 token accounts control ${sharePct.toFixed(1)} percent of supply`}
         >
           <defs>
             <linearGradient id={gradientId} x1="0" y1="0" x2="1" y2="1">
@@ -91,13 +93,13 @@ export function HolderDonut({ holders }: { holders: HolderInfo[] }) {
             {sharePct.toFixed(1)}%
           </text>
           <text x="100" y="118" textAnchor="middle" fontSize="11" fill="#6b7688">
-            top 10 holders
+            sampled top 10
           </text>
         </svg>
         <div className="mt-3 flex flex-col gap-1.5 text-xs">
           <p className="flex items-center gap-2 text-mist-300">
             <span aria-hidden="true" className="inline-block size-2.5 rounded-sm bg-accent-400" />
-            Top 10 holders — {sharePct.toFixed(1)}%
+            Sampled top 10 token accounts, by owner — {sharePct.toFixed(1)}%
           </p>
           <p className="flex items-center gap-2 text-mist-300">
             <span aria-hidden="true" className="inline-block size-2.5 rounded-sm bg-ink-700" />

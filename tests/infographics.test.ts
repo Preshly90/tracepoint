@@ -150,7 +150,7 @@ describe("HolderDonut rendering", () => {
       createElement(HolderDonut, { holders: baseOnchain().topHolders }),
     );
     assert.ok(html.includes("15.0%"));
-    assert.ok(html.includes("top 10 holders"));
+    assert.ok(html.includes("sampled top 10"));
     assert.ok(html.includes("Holder…1111"));
     assert.ok(html.includes("Rest of supply"));
   });

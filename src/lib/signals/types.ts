@@ -178,12 +178,25 @@ export interface SignalResult {
  */
 export type VerdictCoverage = "adequate" | "partial" | "insufficient";
 
+/**
+ * Per-check outcome (roadmap §4.5): "not detected" (the check ran
+ * and found nothing) is a different statement from "not enough
+ * data" (the check could not run) and the two must never be
+ * presented as the same reassurance.
+ */
+export type CheckOutcome = "detected" | "not-detected" | "not-enough-data";
+
 /** One check's coverage outcome. */
 export interface CoverageCheck {
   checkId: string;
   ran: boolean;
   /** Why the check did not run (only when `ran` is false). */
   skippedReason?: string;
+  /**
+   * detected / not-detected / not-enough-data. Set by the runner;
+   * absent on legacy payloads, where `ran` is the fallback signal.
+   */
+  outcome?: CheckOutcome;
 }
 
 /**

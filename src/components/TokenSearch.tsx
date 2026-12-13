@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import type { TokenCandidate } from "@/lib/resolve-token";
+import { detectInputType } from "@/lib/input-type";
 import { CandidatePicker } from "./ClassificationBanner";
 
 const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -47,9 +48,14 @@ export function TokenSearch({
       setError("A token address or ticker has no spaces. Check the input and try again.");
       return;
     }
-    // A long base58-looking string that is not a plausible address gets a hint,
-    // but we still route — resolution happens in the investigation workspace.
-    if (query.length >= 32 && !BASE58_RE.test(query)) {
+    // A long base58-looking string that is not a plausible address or
+    // signature gets a hint, but we still route — resolution happens
+    // in the investigation workspace.
+    if (
+      query.length >= 32 &&
+      !BASE58_RE.test(query) &&
+      detectInputType(query).type !== "transaction-signature"
+    ) {
       setError(
         "That does not look like a Solana address (base58, 32–44 characters). A ticker is fine — or double-check the address.",
       );
@@ -57,9 +63,11 @@ export function TokenSearch({
     }
     setError(null);
     setCandidates(null);
-    // Addresses need no pre-resolution: the investigate page
-    // classifies them first.
-    if (BASE58_RE.test(query)) {
+    // A transaction signature opens the reconstruction view; an
+    // address needs no pre-resolution (the investigate page
+    // classifies it first).
+    const detected = detectInputType(query);
+    if (detected.type === "transaction-signature" || BASE58_RE.test(query)) {
       router.push(`/investigate?q=${encodeURIComponent(query)}`);
       return;
     }
@@ -103,7 +111,7 @@ export function TokenSearch({
         htmlFor={id}
         className="mb-2 block text-xs font-semibold tracking-[0.14em] text-mist-500 uppercase"
       >
-        Token address or ticker
+        Token, address or transaction
       </label>
       <div className="flex flex-col gap-3 sm:flex-row">
         <div className="relative flex-1">
@@ -152,11 +160,16 @@ export function TokenSearch({
         <p id={`${id}-error`} role="alert" className="mt-2 text-sm text-signal-bad">
           {error}
         </p>
+      ) : value.trim().length >= 2 ? (
+        <p id={`${id}-hint`} className="mt-2 text-sm text-mist-500" role="status">
+          {detectInputType(value).label}
+        </p>
       ) : (
         <p id={`${id}-hint`} className="mt-2 text-sm text-mist-500">
-          Paste a Solana mint address for an exact match, or a ticker to search.
-          A ticker is resolved before you investigate — if several tokens
-          match, you choose which one.
+          Paste a mint, wallet, program or token account address, a
+          transaction signature, or a ticker. A ticker is resolved
+          before you investigate — if several tokens match, you choose
+          which one.
         </p>
       )}
       {candidates ? (

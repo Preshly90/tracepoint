@@ -6,12 +6,15 @@ import type { InvestigationData } from "@/lib/data-source";
 import { fetchInvestigationResult } from "@/lib/data-source";
 import type { Memo } from "@/lib/memo";
 import { METHODOLOGY_VERSION, REPORT_VERSION } from "@/lib/memo";
-import type { Finding, RunAllSignalsResult, Severity } from "@/lib/signals/index";
+import type { Finding, RunAllSignalsResult } from "@/lib/signals/index";
 import type { ComparableToken } from "@/lib/compare";
 import type { InvestigationReport } from "@/lib/reports";
 import { ComparePanel } from "@/components/ComparePanel";
+import { CasePanel } from "@/components/CasePanel";
 import { ReportPanel } from "@/components/ReportPanel";
-import { Chip, DocIcon, EmptyState, SectionCard, ShieldIcon } from "@/components/ui";
+import { Chip, DocIcon, EmptyState, SectionCard, SeverityChip, ShieldIcon } from "@/components/ui";
+import { DETECTOR_SPECS } from "@/lib/signals/specs";
+import { checkIdForFinding } from "@/lib/signals/index";
 import { DataStateLabel } from "@/components/DataStateLabel";
 import { EvidenceCard, UnavailableFieldCard } from "@/components/EvidenceCard";
 import { SignalSummary } from "@/components/infographics";
@@ -40,8 +43,8 @@ export interface WorkspaceProps {
 
 /**
  * Reduce an investigation to the figures a comparison needs, over
- * the 24h window ending at its retrieval time. Pools are empty — no
- * pool-level data reaches the workspace yet — never a fabricated list.
+ * the 24h window ending at its retrieval time. Pools come from the
+ * investigation's pool snapshots when present — never fabricated.
  */
 function toComparableToken(data: InvestigationData): ComparableToken {
   const endMs = Date.parse(data.fetchedAt);
@@ -60,7 +63,17 @@ function toComparableToken(data: InvestigationData): ComparableToken {
     volume24hUsd: data.token.volume24hUsd,
     priceChangePct: data.token.priceChange24h,
     top5HoldersSharePct: data.onchain.topHolders.length === 0 ? null : top5,
-    pools: [],
+    pools: (data.pools ?? []).map((p) => ({
+      address: p.poolAddress,
+      name: p.name ?? "Pool",
+      dexId: p.dexId,
+      reserveUsd: p.reserveUsd,
+      volume24hUsd: p.volume24hUsd ?? null,
+      feePct: p.feePct,
+      baseTokenPriceUsd: null,
+      poolCreatedAt: null,
+      sourceUrl: p.sourceUrl ?? "",
+    })),
     window: {
       start: new Date(startMs).toISOString(),
       end: new Date(endMs).toISOString(),
@@ -75,35 +88,49 @@ type CompareState =
   | { status: "error"; message: string }
   | { status: "done"; a: ComparableToken; b: ComparableToken };
 
-function severityTone(severity: Severity): "bad" | "warn" | "info" {
-  return severity === "high" ? "bad" : severity === "watch" ? "warn" : "info";
+/**
+ * Fact vs estimate vs interpretation (roadmap §5.2): exit-impact
+ * findings are model estimates; other findings report observed
+ * values. The verdict itself is interpretation and is labelled in
+ * the Verdict section.
+ */
+function findingKindLabel(finding: Finding): string {
+  return checkIdForFinding(finding.id) === "exit-impact"
+    ? "Estimate"
+    : "Observed fact";
 }
 
 export function FindingCard({ finding }: { finding: Finding }) {
   return (
     <article className="rounded-xl border border-ink-700 bg-ink-850 p-4">
       <div className="flex flex-wrap items-center gap-2">
-        <Chip tone={severityTone(finding.severity)}>{finding.severity.toUpperCase()}</Chip>
+        <SeverityChip severity={finding.severity} />
+        <Chip tone="neutral">{findingKindLabel(finding)}</Chip>
         <h3 className="text-sm font-bold text-mist-50">{finding.title}</h3>
       </div>
       <p className="mt-2 text-sm leading-relaxed text-mist-300">{finding.summary}</p>
       {finding.evidence.length > 0 ? (
-        <dl className="mt-3 flex flex-col gap-1.5 border-t border-ink-700 pt-3">
-          {finding.evidence.map((e, i) => (
-            <div key={i} className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-              <dt className="text-mist-500">{e.label}</dt>
-              <dd className="font-mono text-mist-100">
-                {e.sourceUrl ? (
-                  <a href={e.sourceUrl} target="_blank" rel="noreferrer" className="underline decoration-ink-500 underline-offset-2 hover:text-accent-300">
-                    {e.value}
-                  </a>
-                ) : (
-                  e.value
-                )}
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <details className="mt-3 border-t border-ink-700 pt-3" open>
+          <summary className="cursor-pointer text-xs font-semibold text-mist-300">
+            Evidence ({finding.evidence.length})
+          </summary>
+          <dl className="mt-2 flex flex-col gap-1.5">
+            {finding.evidence.map((e, i) => (
+              <div key={i} className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                <dt className="text-mist-500">{e.label}</dt>
+                <dd className="font-mono text-mist-100">
+                  {e.sourceUrl ? (
+                    <a href={e.sourceUrl} target="_blank" rel="noreferrer" className="underline decoration-ink-500 underline-offset-2 hover:text-accent-300">
+                      {e.value}
+                    </a>
+                  ) : (
+                    e.value
+                  )}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </details>
       ) : null}
       <p className="mt-3 text-xs leading-relaxed text-mist-500">
         <span className="font-semibold text-mist-300">Uncertainty: </span>
@@ -236,6 +263,9 @@ export function ReportsWorkspace({ data, analysis }: WorkspaceProps) {
         }
       >
         <SignalSummary findings={signals.findings} verdict={memo.verdict} />
+        <p className="mt-3">
+          <Chip tone="neutral">Interpretation — based on the findings below</Chip>
+        </p>
         <p className="mt-5 text-base font-bold text-mist-50">{memo.verdict.headline}</p>
         <p className="mt-2 text-sm leading-relaxed text-mist-300">{memo.verdict.text}</p>
         <p className="mt-3 text-xs leading-relaxed text-mist-500">{memo.disclaimer}</p>
@@ -268,6 +298,49 @@ export function ReportsWorkspace({ data, analysis }: WorkspaceProps) {
             </ul>
           </div>
         ) : null}
+        <div className="mt-4 border-t border-ink-700 pt-4">
+          <h3 className="text-sm font-bold text-mist-50">Check outcomes</h3>
+          <p className="mt-1 text-xs leading-relaxed text-mist-500">
+            &ldquo;Not detected&rdquo; means the check ran and found
+            nothing. &ldquo;Not enough data&rdquo; means it could not
+            run — that is not a clean result.
+          </p>
+          <ul className="mt-3 flex flex-col gap-2">
+            {signals.coverage.checks.map((check) => {
+              const outcome =
+                check.outcome ??
+                (check.ran ? "not-detected" : "not-enough-data");
+              const spec = DETECTOR_SPECS.find(
+                (s) => s.checkId === check.checkId,
+              );
+              return (
+                <li
+                  key={check.checkId}
+                  className="flex flex-wrap items-center justify-between gap-2 text-sm"
+                >
+                  <span className="text-mist-300">
+                    {spec?.title ?? check.checkId}
+                  </span>
+                  <Chip
+                    tone={
+                      outcome === "detected"
+                        ? "warn"
+                        : outcome === "not-detected"
+                          ? "ok"
+                          : "bad"
+                    }
+                  >
+                    {outcome === "detected"
+                      ? "Detected"
+                      : outcome === "not-detected"
+                        ? "Not detected"
+                        : "Not enough data"}
+                  </Chip>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       </SectionCard>
 
       <MemoSectionView memo={memo} />
@@ -322,7 +395,7 @@ export function ReportsWorkspace({ data, analysis }: WorkspaceProps) {
               { label: "Liquidity", value: data.token.liquidityUsd == null ? "unavailable" : `$${data.token.liquidityUsd}`, url: data.token.sourceUrls["coingecko"] },
               { label: "Mint authority", value: data.onchain.mintAuthorityState.status === "active" ? data.onchain.mintAuthorityState.address : data.onchain.mintAuthorityState.status, url: data.token.sourceUrls["solscan"] },
               { label: "Freeze authority", value: data.onchain.freezeAuthorityState.status === "active" ? data.onchain.freezeAuthorityState.address : data.onchain.freezeAuthorityState.status, url: data.token.sourceUrls["solscan"] },
-              { label: "Top holders", value: data.onchain.topHolders.length === 0 ? "unavailable" : `${data.onchain.topHolders.length} wallets listed`, url: data.token.sourceUrls["solscan"] },
+              { label: "Sampled holders", value: data.onchain.topHolders.length === 0 ? "unavailable" : `${data.onchain.topHolders.length} entries from the sampled top 10 token accounts`, url: data.token.sourceUrls["solscan"] },
             ].map((row) => (
               <div key={row.label} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
                 <dt className="text-mist-500">{row.label}</dt>
@@ -373,6 +446,42 @@ export function ReportsWorkspace({ data, analysis }: WorkspaceProps) {
           evidence is a first-class result: see the coverage panel in
           the Overview workspace.
         </p>
+        <div className="mt-5 flex flex-col gap-3">
+          {DETECTOR_SPECS.map((spec) => (
+            <details
+              key={spec.checkId}
+              className="rounded-xl border border-ink-700 bg-ink-850 px-4 py-3"
+            >
+              <summary className="cursor-pointer text-sm font-semibold text-mist-100">
+                {spec.title}
+              </summary>
+              <dl className="mt-3 flex flex-col gap-2 text-xs leading-relaxed">
+                <div>
+                  <dt className="font-semibold text-mist-300">Required inputs</dt>
+                  <dd className="text-mist-500">{spec.requiredInputs.join("; ")}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-mist-300">Optional inputs</dt>
+                  <dd className="text-mist-500">{spec.optionalInputs.join("; ")}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-mist-300">Minimum evidence</dt>
+                  <dd className="text-mist-500">{spec.minimumEvidence}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-mist-300">
+                    When it reports &ldquo;not enough data&rdquo;
+                  </dt>
+                  <dd className="text-mist-500">{spec.unavailableWhen}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-mist-300">Assumptions</dt>
+                  <dd className="text-mist-500">{spec.assumptions.join(" ")}</dd>
+                </div>
+              </dl>
+            </details>
+          ))}
+        </div>
       </SectionCard>
 
       <SectionCard
@@ -419,6 +528,14 @@ export function ReportsWorkspace({ data, analysis }: WorkspaceProps) {
         )}
       </SectionCard>
 
+      <CasePanel
+        tokenAddress={data.token.address}
+        tokenSymbol={data.token.symbol}
+        report={report ?? memo}
+        evidence={data.evidence}
+        fingerprint={report?.fingerprint ?? memo.id}
+      />
+
       <SectionCard
         title="Comparison"
         description="Side-by-side comparison of liquidity, pool distribution, concentration and market activity using aligned time windows."
@@ -456,8 +573,9 @@ export function ReportsWorkspace({ data, analysis }: WorkspaceProps) {
         </div>
         <p className="mt-2 text-xs leading-relaxed text-mist-500">
           Both tokens are re-fetched at compare time so their 24h windows
-          align. Pool figures show as unavailable on both sides until
-          pool-level data reaches the workspace.
+          align. Pool figures use each token&apos;s current pool
+          snapshots; a token with no pools returned shows them as
+          unavailable.
         </p>
         <div className="mt-5">
           {compare.status === "idle" ? (

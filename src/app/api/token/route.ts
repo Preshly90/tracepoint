@@ -164,7 +164,9 @@ async function buildOverview(address: string): Promise<TokenOverview> {
   } else {
     const retryable = !(
       onChainRes.reason instanceof SolanaError &&
-      onChainRes.reason.kind === "not-found"
+      (onChainRes.reason.kind === "not-found" ||
+        onChainRes.reason.kind === "unsupported-account" ||
+        onChainRes.reason.kind === "invalid-address")
     );
     unavailable.push(
       makeUnavailableField(

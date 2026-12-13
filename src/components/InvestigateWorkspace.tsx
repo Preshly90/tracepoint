@@ -3,6 +3,8 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { TokenSearch } from "@/components/TokenSearch";
+import { TxPanel } from "@/components/TxPanel";
+import { detectInputType } from "@/lib/input-type";
 import {
   Chip,
   EmptyState,
@@ -91,6 +93,7 @@ export function InvestigateWorkspace() {
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const isAddress = BASE58_RE.test(query);
+  const isSignature = detectInputType(query).type === "transaction-signature";
   const hasQuery = query.length > 0;
 
   // Only data that belongs to the current query is ever shown — a result
@@ -112,7 +115,7 @@ export function InvestigateWorkspace() {
   const isLoading = hasQuery && result === null && nonMint === null;
 
   useEffect(() => {
-    if (!hasQuery) return; // nothing to fetch; panels derive their empty state from hasQuery
+    if (!hasQuery || isSignature) return; // signatures render the tx panel instead
     let cancelled = false;
     async function run() {
       // Classify addresses first: a non-mint class skips the token
@@ -150,7 +153,7 @@ export function InvestigateWorkspace() {
     return () => {
       cancelled = true;
     };
-  }, [query, hasQuery, isAddress, demo, retryNonce]);
+  }, [query, hasQuery, isAddress, isSignature, demo, retryNonce]);
 
   const analysis = useMemo((): {
     signals: RunAllSignalsResult;
@@ -266,6 +269,19 @@ export function InvestigateWorkspace() {
                   {query}
                 </p>
               </>
+            ) : hasQuery && isSignature ? (
+              <>
+                <h1 className="mt-2 text-xl font-extrabold tracking-tight text-mist-50 sm:text-2xl">
+                  Transaction reconstruction
+                </h1>
+                <p className="mt-2 flex flex-wrap items-center gap-2">
+                  <Chip tone="accent">Transaction signature</Chip>
+                  <Chip tone="ok">Live data · Solana mainnet</Chip>
+                </p>
+                <p className="mt-3 font-mono text-xs break-all text-mist-500 sm:text-[13px]">
+                  {query}
+                </p>
+              </>
             ) : hasQuery ? (
               <>
                 <h1 className="mt-2 font-mono text-xl font-bold break-all text-mist-50 sm:text-2xl">
@@ -274,7 +290,7 @@ export function InvestigateWorkspace() {
                 <p className="mt-2 flex flex-wrap items-center gap-2">
                   <Chip tone="accent">{isAddress ? "Mint address" : "Ticker search"}</Chip>
                   <Chip tone="warn">
-                    {classifying ? "Classifying…" : isLoading ? "Loading…" : "Resolving…"}
+                    {classifying ? "Classifying the address…" : isLoading ? "Fetching market and on-chain data…" : "Resolving…"}
                   </Chip>
                 </p>
               </>
@@ -415,7 +431,7 @@ export function InvestigateWorkspace() {
       ) : null}
 
       {/* ── Workspace tab bar ────────────────────────────── */}
-      {hasQuery && !nonMint && !errorState ? (
+      {hasQuery && !isSignature && !nonMint && !errorState ? (
         <div
           role="tablist"
           aria-label="Investigation workspaces"
@@ -468,14 +484,48 @@ export function InvestigateWorkspace() {
               body="Paste a Solana mint address or a ticker above. The workspaces fill in once the data arrives — nothing is shown until it comes from a real source."
             />
           </SectionCard>
+        ) : isSignature ? (
+          <TxPanel signature={query} />
         ) : nonMint ? null : errorState ? null : isLoading || !data || !analysis ? (
           <div className="flex flex-col gap-5">
             <OverviewSkeleton />
-            <p className="text-center text-sm text-mist-500" role="status">
-              {classifying
-                ? "Classifying the address first…"
-                : "Loading the investigation — each workspace fills in as its data arrives."}
-            </p>
+            {/* Named loading stages (roadmap §5.3): say what is
+                happening, not just that something is loading. */}
+            <ol className="mx-auto flex flex-col gap-1.5 text-sm" role="status">
+              {[
+                {
+                  label: "Classifying the address",
+                  state: classifying ? "active" : isAddress ? "done" : "skipped",
+                },
+                {
+                  label: "Fetching market, pool and on-chain data",
+                  state: classifying ? "pending" : "active",
+                },
+                {
+                  label: "Running evidence checks and building the memo",
+                  state: "pending",
+                },
+              ].map((stage) => (
+                <li
+                  key={stage.label}
+                  className={
+                    stage.state === "active"
+                      ? "font-semibold text-mist-100"
+                      : stage.state === "done"
+                        ? "text-mist-500"
+                        : "text-mist-600"
+                  }
+                >
+                  {stage.state === "done"
+                    ? "✓ "
+                    : stage.state === "active"
+                      ? "… "
+                      : "· "}
+                  {stage.label}
+                  {stage.state === "skipped" ? " (ticker search)" : ""}
+                </li>
+              ))}
+            </ol>
             {/* Fix (e): demo data only via this explicit, labelled action — never silent. */}
             <div className="flex justify-center">
               <button

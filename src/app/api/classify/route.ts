@@ -9,13 +9,18 @@
  * unsupported layouts all come back as `unknown`). Only a missing
  * `address` parameter is a 400.
  *
- * No rate limiting is applied here: no shared rate-limit helper
- * exists in the codebase yet (see the workstream report). The
- * classification itself makes at most one RPC call.
+ * Per-client rate limiting applies (roadmap §3.2): classification
+ * makes an RPC call, so it shares the API limiter and returns a
+ * predictable 429 with retry guidance when exceeded.
  */
 
 import { NextResponse, type NextRequest } from "next/server";
 import { classifyAddress } from "@/lib/classify";
+import {
+  apiRateLimiter,
+  clientKey,
+  tooManyRequestsBody,
+} from "@/lib/rate-limit";
 import type { ApiErrorBody } from "@/lib/types";
 
 export async function GET(req: NextRequest) {
@@ -27,6 +32,13 @@ export async function GET(req: NextRequest) {
       status: 400,
     };
     return NextResponse.json({ error }, { status: 400 });
+  }
+  const limit = apiRateLimiter.check(`classify:${clientKey(req)}`);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: tooManyRequestsBody(limit.retryAfterSeconds ?? 60) },
+      { status: 429 },
+    );
   }
 
   try {

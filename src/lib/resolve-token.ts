@@ -2,9 +2,14 @@
  * Input resolution: a pasted Solana mint address or a ticker symbol
  * becomes a resolved { address, name, symbol } — or a typed not-found.
  *
- * - Base58 address (32–44 chars): verified against CoinGecko's onchain
- *   endpoint, so a well-formed address for a token CoinGecko has never
- *   seen is still a clean not-found, not a silent pass-through.
+ * - Strictly valid public key (base58 decoding to exactly 32 bytes):
+ *   verified against CoinGecko's onchain endpoint, so a well-formed
+ *   address for a token CoinGecko has never seen is still a clean
+ *   not-found, not a silent pass-through.
+ * - Address-shaped input that fails strict validation (base58
+ *   alphabet but wrong decoded length, or 32+ characters with
+ *   non-base58 characters) is a distinct `invalid-address` error —
+ *   never sent upstream and never confused with a ticker miss.
  * - Ticker: CoinGecko /search, exact symbol match (case-insensitive),
  *   best market-cap rank first; every match that lists a Solana
  *   platform address becomes a candidate. Exactly one candidate
@@ -20,7 +25,7 @@ import {
   getOnchainToken,
   searchCoins,
 } from "./coingecko";
-import { isBase58Address } from "./solana";
+import { isBase58Address, isValidPublicKey } from "./solana";
 import type { ApiErrorBody, ResolvedToken } from "./types";
 
 export type ResolveResult =
@@ -147,7 +152,7 @@ async function resolveTicker(raw: string): Promise<ResolveResult> {
       try {
         const platforms = await getCoinPlatforms(coin.id);
         const solMint = platforms.solana;
-        if (solMint && isBase58Address(solMint)) {
+        if (solMint && isValidPublicKey(solMint)) {
           mint = solMint;
         }
       } catch (err) {
@@ -231,8 +236,18 @@ export async function resolveToken(input: string): Promise<ResolveResult> {
   if (trimmed === "") {
     return failure("bad-request", 400, "Enter a token address or ticker.");
   }
-  if (isBase58Address(trimmed)) {
+  if (isValidPublicKey(trimmed)) {
     return resolveAddress(trimmed);
+  }
+  // Address-shaped but not a valid 32-byte public key: a malformed
+  // address, distinct from a valid-but-unresolved address (404) and
+  // from a ticker miss. Never sent upstream.
+  if (isBase58Address(trimmed) || (trimmed.length >= 32 && !/\s/.test(trimmed))) {
+    return failure(
+      "invalid-address",
+      400,
+      "That looks like a Solana address but is not a valid public key (base58 decoding to exactly 32 bytes). Check for missing or extra characters.",
+    );
   }
   return resolveTicker(trimmed);
 }

@@ -339,7 +339,7 @@ test("getOnChainInfo combines mint, supply and holder shares", async () => {
     if (body.method === "getAccountInfo") {
       return rpcResponse({
         context: { slot: 1 },
-        value: { data: [mintB64, "base64"] },
+        value: { data: [mintB64, "base64"], owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" },
       });
     }
     if (body.method === "getTokenSupply") {
@@ -387,7 +387,7 @@ test("getOnChainInfo records a holder-fetch failure instead of an empty list", a
     if (body.method === "getAccountInfo") {
       return rpcResponse({
         context: { slot: 1 },
-        value: { data: [mintB64, "base64"] },
+        value: { data: [mintB64, "base64"], owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" },
       });
     }
     if (body.method === "getTokenSupply") {

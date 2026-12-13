@@ -280,3 +280,31 @@ test("ambiguous ticker does not resolve to any token", async () => {
   assert.ok(isAmbiguous(r), "expected an ambiguous result");
   assert.ok(!("token" in r));
 });
+
+test("base58-shaped input with wrong decoded length is invalid-address, never sent upstream", async () => {
+  let called = false;
+  globalThis.fetch = (async () => {
+    called = true;
+    return jsonResponse(200, {});
+  }) as typeof fetch;
+  // 33 '1' chars: valid base58 alphabet, decodes to 33 bytes.
+  const r = await resolveToken("1".repeat(33));
+  assert.equal(r.ok, false);
+  if (!r.ok) {
+    assert.equal(r.error.kind, "invalid-address");
+    assert.equal(r.error.status, 400);
+  }
+  assert.equal(called, false);
+});
+
+test("44-char input with a non-base58 character is invalid-address", async () => {
+  let called = false;
+  globalThis.fetch = (async () => {
+    called = true;
+    return jsonResponse(200, {});
+  }) as typeof fetch;
+  const r = await resolveToken("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt10");
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.equal(r.error.kind, "invalid-address");
+  assert.equal(called, false);
+});

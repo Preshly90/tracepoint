@@ -9,6 +9,8 @@ import {
   verifyAgainstTransaction,
 } from "@/lib/proof";
 import type { VerifyResult } from "@/lib/proof";
+import { isValidSignature } from "@/lib/solana";
+import { apiRateLimiter, clientKey } from "@/lib/rate-limit";
 
 /**
  * GET /api/verify?tx=<signature>&hash=<fingerprint>
@@ -23,7 +25,15 @@ import type { VerifyResult } from "@/lib/proof";
  * with no memo, or a mismatch are all reported as such — never faked.
  * Note: no `dynamic` segment config — Next 16 Cache Components forbids it,
  * and this route is dynamic anyway because GET reads searchParams.
+ *
+ * Hardening: per-client rate limiting (verification triggers upstream
+ * RPC calls), transaction-signature format validated before any RPC
+ * call, POST body size capped, and strict field types (a non-string
+ * tx/hash is a 400, never silently ignored).
  */
+
+/** POST body cap: a memo JSON is a few KB; 256 KB is generous. */
+const MAX_BODY_BYTES = 256 * 1024;
 
 interface VerifyResponse extends VerifyResult {
   /** Solscan devnet link for the checked transaction (when a tx was given). */
@@ -32,6 +42,29 @@ interface VerifyResponse extends VerifyResult {
 
 function badRequest(message: string): Response {
   return Response.json({ error: message }, { status: 400 });
+}
+
+/** 429 response when the per-client limit is exceeded, else null. */
+function rateLimited(request: NextRequest): Response | null {
+  const limit = apiRateLimiter.check(`verify:${clientKey(request)}`);
+  if (limit.allowed) return null;
+  const retryAfter = limit.retryAfterSeconds ?? 60;
+  return Response.json(
+    {
+      error: `Rate limit exceeded. Retry after ${retryAfter} second(s).`,
+      kind: "rate-limited",
+      retryAfterSeconds: retryAfter,
+    },
+    { status: 429, headers: { "retry-after": String(retryAfter) } },
+  );
+}
+
+function signatureError(tx: string): Response | null {
+  return isValidSignature(tx)
+    ? null
+    : badRequest(
+        "tx must be a valid Solana transaction signature (base58 decoding to exactly 64 bytes).",
+      );
 }
 
 async function verify(
@@ -149,6 +182,9 @@ async function verify(
 }
 
 export async function GET(request: NextRequest) {
+  const limited = rateLimited(request);
+  if (limited) return limited;
+
   const params = request.nextUrl.searchParams;
   const tx = params.get("tx")?.trim() || undefined;
   const hash = params.get("hash")?.trim().toLowerCase() || undefined;
@@ -157,6 +193,10 @@ export async function GET(request: NextRequest) {
     return badRequest(
       "Provide a transaction signature (?tx=) and/or a fingerprint (?hash=).",
     );
+  }
+  if (tx) {
+    const err = signatureError(tx);
+    if (err) return err;
   }
   if (hash && !isFingerprint(hash)) {
     return badRequest("hash must be a 64-character lowercase hex fingerprint.");
@@ -167,9 +207,31 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const limited = rateLimited(request);
+  if (limited) return limited;
+
+  const declaredLength = Number(request.headers.get("content-length") ?? 0);
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+    return Response.json(
+      { error: `Request body too large (limit ${MAX_BODY_BYTES} bytes).` },
+      { status: 413 },
+    );
+  }
+  let raw: string;
+  try {
+    raw = await request.text();
+  } catch {
+    return badRequest("Request body could not be read.");
+  }
+  if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) {
+    return Response.json(
+      { error: `Request body too large (limit ${MAX_BODY_BYTES} bytes).` },
+      { status: 413 },
+    );
+  }
   let body: unknown;
   try {
-    body = await request.json();
+    body = JSON.parse(raw);
   } catch {
     return badRequest("Request body must be valid JSON.");
   }
@@ -183,6 +245,20 @@ export async function POST(request: NextRequest) {
     hash?: unknown;
   };
 
+  // Strict schema: wrong-typed fields are rejected, never ignored.
+  if (tx !== undefined && typeof tx !== "string") {
+    return badRequest("tx must be a string transaction signature.");
+  }
+  if (hash !== undefined && typeof hash !== "string") {
+    return badRequest("hash must be a string fingerprint.");
+  }
+  if (
+    memo !== undefined &&
+    (memo === null || typeof memo !== "object" || Array.isArray(memo))
+  ) {
+    return badRequest("memo must be a JSON object.");
+  }
+
   const txSignature =
     typeof tx === "string" && tx.trim().length > 0 ? tx.trim() : undefined;
   const suppliedHash =
@@ -190,6 +266,10 @@ export async function POST(request: NextRequest) {
       ? hash.trim().toLowerCase()
       : undefined;
 
+  if (txSignature) {
+    const err = signatureError(txSignature);
+    if (err) return err;
+  }
   if (suppliedHash && !isFingerprint(suppliedHash)) {
     return badRequest("hash must be a 64-character lowercase hex fingerprint.");
   }

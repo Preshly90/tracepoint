@@ -178,8 +178,9 @@ export default function Home() {
               Got a token you&apos;re unsure about?
             </h2>
             <p className="mt-2 max-w-xl text-[15px] leading-relaxed text-mist-300">
-              Run it through the workspace. The shell is live — the data layer
-              lands next.
+              Run it through the workspace. Live CoinGecko market data and
+              on-chain evidence are pulled in, checked by the intelligence
+              engine, and written up as a sourced memo you can verify.
             </p>
           </div>
           <Link

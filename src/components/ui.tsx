@@ -127,3 +127,52 @@ export const DocIcon = (
     <path d="M8.5 11.5h5M8.5 14.5h5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
   </svg>
 );
+
+/**
+ * Severity chip (roadmap §5.3): consistent palette, always icon +
+ * text so severity never relies on colour alone.
+ */
+export function SeverityChip({
+  severity,
+}: {
+  severity: "high" | "watch" | "info";
+}) {
+  const config = {
+    high: { tone: "bad" as const, label: "HIGH" },
+    watch: { tone: "warn" as const, label: "WATCH" },
+    info: { tone: "info" as const, label: "INFO" },
+  }[severity];
+  return (
+    <Chip tone={config.tone}>
+      <svg
+        width="12"
+        height="12"
+        viewBox="0 0 12 12"
+        fill="none"
+        aria-hidden="true"
+        className="mr-1.5 shrink-0"
+      >
+        {severity === "high" ? (
+          <path
+            d="M6 1.5L11 10H1L6 1.5zM6 5v2.4M6 8.9v.1"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        ) : severity === "watch" ? (
+          <>
+            <circle cx="6" cy="6" r="4.5" stroke="currentColor" strokeWidth="1.4" />
+            <path d="M6 3.8V6l1.6 1.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </>
+        ) : (
+          <>
+            <circle cx="6" cy="6" r="4.5" stroke="currentColor" strokeWidth="1.4" />
+            <path d="M6 5.4v2.4M6 3.6v.1" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </>
+        )}
+      </svg>
+      {config.label}
+    </Chip>
+  );
+}

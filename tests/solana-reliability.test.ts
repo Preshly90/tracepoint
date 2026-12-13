@@ -148,7 +148,7 @@ describe("getOnChainInfo authority states", () => {
     globalThis.fetch = (async (_url: string, init?: { body?: unknown }) => {
       const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string };
       if (body.method === "getAccountInfo") {
-        return rpcResponse({ context: { slot: 1 }, value: { data: [mintB64, "base64"] } });
+        return rpcResponse({ context: { slot: 1 }, value: { data: [mintB64, "base64"], owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" } });
       }
       if (body.method === "getTokenSupply") {
         return rpcResponse({
@@ -215,7 +215,7 @@ describe("getOnChainInfo holder attribution by owner", () => {
         params?: unknown[];
       };
       if (body.method === "getAccountInfo") {
-        return rpcResponse({ context: { slot: 1 }, value: { data: [mintB64, "base64"] } });
+        return rpcResponse({ context: { slot: 1 }, value: { data: [mintB64, "base64"], owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" } });
       }
       if (body.method === "getTokenSupply") {
         return rpcResponse({
@@ -373,7 +373,7 @@ describe("getOnChainInfo holder attribution by owner", () => {
     globalThis.fetch = (async (_url: string, init?: { body?: unknown }) => {
       const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string };
       if (body.method === "getAccountInfo") {
-        return rpcResponse({ context: { slot: 1 }, value: { data: [mintB64, "base64"] } });
+        return rpcResponse({ context: { slot: 1 }, value: { data: [mintB64, "base64"], owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" } });
       }
       if (body.method === "getTokenSupply") {
         return rpcResponse({
