@@ -60,7 +60,7 @@ All four milestones are integrated and deployed:
   Intelligence, Market Reconstruction, Wallet Intelligence,
   Investigation Reports, Proof & Verification).
 
-**Tests: 394/394 pass; TypeScript, lint and production build green.**
+**Tests: 420/420 pass; TypeScript, lint and production build green.**
 
 ## Known limitations
 
@@ -85,7 +85,7 @@ All four milestones are integrated and deployed:
 | 2 | Data layer — CoinGecko Pro API (server-side routes), token resolution, evidence capture | ✅ Done |
 | 3 | Analysis engine — liquidity / concentration / trading-pattern signals + memo writer | ✅ Done |
 | 4 | Proof layer — memo fingerprinting and verification record | ✅ Done |
-| 5 | Demo video (≤ 3 min) + Superteam Earn submission | In progress — demo video recording; not yet submitted |
+| 5 | Demo video (≤ 3 min) + Superteam Earn submission | Demo video done (2m53s); submission in progress |
 
 Extension points for the data / analysis / proof workstreams are documented
 in [`src/lib/README.md`](src/lib/README.md).
